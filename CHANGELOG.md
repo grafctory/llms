@@ -8,7 +8,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > [!NOTE]
 > Packages published under the `@grafctory` scope from version 0.5.0; earlier versions were published under `@metreeca`.
 
-## [0.7.0](https://github.com/grafctory/llms/compare/v0.6.0...HEAD)
+## [Unreleased](https://github.com/grafctory/llms/compare/v0.7.0...HEAD)
+
+## [0.7.0](https://github.com/grafctory/llms/compare/v0.6.0...v0.7.0) - 2026-12-02
+
+### Changed
+
+- **Breaking**: `@grafctory/llms-google` and `@grafctory/llms-openai` upgrade `@grafctory/http` to `^0.7.0`; projects
+  using it alongside these packages raise their own range to match, so a single copy is shared
 
 ## [0.6.0](https://github.com/grafctory/llms/compare/v0.5.0...v0.6.0) - 2026-11-26
 
