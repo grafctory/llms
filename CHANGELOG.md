@@ -10,6 +10,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.8.0](https://github.com/grafctory/llms/compare/v0.7.0...HEAD)
 
+### Changed
+
+- **Breaking**: Upgrade `@grafctory/http` to `^0.8.0`; projects using it alongside these packages raise their own
+  range as well, so that it is shared as a single copy
+
 ## [0.7.0](https://github.com/grafctory/llms/compare/v0.6.0...v0.7.0) - 2026-12-02
 
 ### Changed

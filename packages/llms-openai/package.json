@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@grafctory/core": "^0.14.3",
-    "@grafctory/http": "^0.7.0",
+    "@grafctory/http": "^0.8.0",
     "@grafctory/llms": "^0.8.0",
     "@grafctory/tape": "^0.13.3",
     "openai": "~7.25.0"
