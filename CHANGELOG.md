@@ -10,6 +10,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.9.0](https://github.com/grafctory/llms/compare/v0.8.0...HEAD)
 
+### Changed
+
+- **Breaking**: Upgrade `@grafctory/core` to `^0.15.0`, `@grafctory/http` to `^0.9.0` and `@grafctory/tape` to
+  `^0.14.0`; projects using Core, HTTP or Tape alongside these packages raise their own dependency on each to the same
+  range as well, so that all packages share a single copy of Core, HTTP and Tape
+
 ## [0.8.0](https://github.com/grafctory/llms/compare/v0.7.0...v0.8.0) - 2026-12-03
 
 ### Changed

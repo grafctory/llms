@@ -54,8 +54,8 @@
     "check": "npx vitest --typecheck run"
   },
   "dependencies": {
-    "@grafctory/core": "^0.14.3",
-    "@grafctory/tape": "^0.13.3"
+    "@grafctory/core": "^0.15.0",
+    "@grafctory/tape": "^0.14.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",
