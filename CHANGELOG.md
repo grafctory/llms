@@ -65,6 +65,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   resuming it until the limit resets ([#23](https://github.com/grafctory/llms/issues/23))
 - `createOpenAI` logs the usage of a background response once, as soon as a retrieval, a resumed stream or a
   cancellation shows it finished, rather than never ([#22](https://github.com/grafctory/llms/issues/22))
+- `createGoogleAI` logs the usage of a live interaction once, as soon as an event on its connection or a later poll
+  shows it finished, rather than never, and no longer logs an interaction created idle at once with no usage
+  ([#25](https://github.com/grafctory/llms/issues/25))
 
 ## [0.9.0](https://github.com/grafctory/llms/compare/v0.8.0...v0.9.0) - 2026-12-04
 

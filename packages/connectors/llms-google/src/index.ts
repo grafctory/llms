@@ -41,7 +41,9 @@ import {
 	type GenerateContentParameters,
 	type GenerateContentResponse,
 	GoogleGenAI,
-	type GoogleGenAIOptions
+	type GoogleGenAIOptions,
+	type InteractionWebRTCConnection,
+	type InteractionWebSocketConnection
 } from "@google/genai";
 import {
 	eager,
@@ -98,6 +100,24 @@ const Labelled: ReadonlySet<string> = new Set([
 	"generateContent",
 	"streamGenerateContent",
 	"predictLongRunning"
+]);
+
+/**
+ * The statuses of an interaction still running, whose usage is yet to be logged.
+ */
+const Ongoing: ReadonlySet<string> = new Set([
+	"in_progress",
+	"queued",
+	"idle"
+]);
+
+/**
+ * The events ending a live interaction, mapped to the status they leave it in.
+ */
+const Terminal: ReadonlyMap<string, string> = new Map([
+	["interaction.completed", "completed"],
+	["interaction.cancelled", "cancelled"],
+	["interaction.canceled", "cancelled"]
 ]);
 
 
@@ -188,8 +208,13 @@ const Labelled: ReadonlySet<string> = new Set([
  * labels and token usage, one entry per request, so a cost spike can be traced to the job causing it from the log
  * alone. Input tokens include those spent on tool use prompts, output tokens those spent on reasoning, which are also
  * stated on their own. A stream dropped before it ends is logged with the usage it stated so far. An interaction still
- * running when created, such as a background one, is logged once under its creation labels. The entry is written as
- * soon as a response of this client shows the interaction finished, either to the creating request or to a later poll.
+ * running when created, such as a background or a live one, is logged once under its creation labels. The entry is
+ * written as soon as the client sees the interaction finished, in a response to the creating request or to a later
+ * poll. On a connection opened through `interactions.connect`, the first event completing or cancelling a live
+ * interaction also shows it finished, and the entry states the usage of that event. The connection relays every event
+ * unchanged, and the interaction is logged whether or not the caller reads them. A connection closed or detached before
+ * that event logs nothing, as the interaction stays resumable. An interaction the client never sees finished is never
+ * logged, and its usage then appears only in the billing reports and usage dashboards of the provider.
  *
  * Labels are attached to content, image and video generation requests and to interactions on Vertex AI alone, where
  * they also split billing reports. Vertex AI accepts at most 64 labels per request, with keys and values of up to 63
@@ -202,8 +227,9 @@ const Labelled: ReadonlySet<string> = new Set([
  * > [!NOTE]
  * >
  * > Interactions retry transient failures under their own SDK policy, whatever `httpOptions.retryOptions` states. Live
- * > API sessions run over a WebSocket the client cannot reach, so they are neither paced, labelled nor logged. They are
- * > not refused for stating no output cap either, so bound their spend by other means.
+ * > API sessions opened through `live.connect` are not live interactions. They run over a WebSocket the client cannot
+ * > reach, so they are neither paced, labelled nor logged. They are not refused for stating no output cap either, so
+ * > their spend stays unbounded unless the caller states an output cap on each session or bounds it by other means.
  *
  * @see [Function calling][function-calling]
  * @see [Structured output][structured-output]
@@ -248,11 +274,28 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 	 */
 	const logged = new Set<string>();
 
+	/**
+	 * The interactions known to run live, created idle or connected to, which have not finished at `requires_action`.
+	 */
+	const live = new Set<string>();
+
 	// empty retry options enable the SDK default retry on models requests, as interactions already have it
 
 	const ai = new GoogleGenAI({
 		...options,
 		httpOptions: { retryOptions: {}, ...options.httpOptions, fetch: submit }
+	});
+
+	// the interactions getter has no setter, so the instance it caches is patched in place
+
+	Object.assign(ai.interactions, {
+
+		connect: (connect =>
+
+				async (...args: Parameters<typeof connect>) => observed(await connect(...args))
+
+		)(ai.interactions.connect.bind(ai.interactions))
+
 	});
 
 
@@ -444,25 +487,68 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 			settle: ({ id, model, status, usage }) => {
 
 				const pending = id !== undefined && !logged.has(id);
+				const waiting = status === undefined || Ongoing.has(status)
+					|| pending && status === "requires_action" && live.has(id);
 
-				if ( pending && status !== undefined && status !== "in_progress" && status !== "queued" ) {
+				if ( pending && !waiting ) {
 
 					const origin = running.get(id) ?? source ?? { model: model ?? "", tags: eager(labels) };
 
 					logged.add(id);
 					running.delete(id);
+					live.delete(id);
 
 					charge(origin.model, origin.tags, usage ?? { input: 0, output: 0, reasoning: 0 });
 
-				} else if ( pending && source !== undefined ) {
+				} else if ( pending ) {
 
-					running.set(id, source);
+					if ( status === "idle" ) {
+						live.add(id);
+					}
+
+					if ( source !== undefined ) {
+						running.set(id, source);
+					}
 
 				}
 
 			}
 
 		};
+
+	}
+
+	/**
+	 * Observes a live interaction connection, logging the interaction once the connection receives its ending event.
+	 *
+	 * @param connection The connection to observe
+	 *
+	 * @returns `connection`, relaying every event it receives unchanged
+	 */
+	function observed<C extends InteractionWebSocketConnection | InteractionWebRTCConnection>(connection: C): C {
+
+		const { id } = connection;
+		const { settle } = interacted(undefined);
+
+		// the SDK transports hand every frame to the connection handler, whether or not the caller drains receive()
+
+		const handleMessage = connection.handleMessage.bind(connection);
+
+		live.add(id);
+
+		return Object.assign(connection, {
+
+			handleMessage: (data: unknown) => {
+
+				handleMessage(data);
+
+				framed(data)
+					.filter(event => isObject(event) && isString(event["event_type"]) && Terminal.has(event["event_type"]))
+					.forEach(event => settle({ id, ...interaction(event) }));
+
+			}
+
+		});
 
 	}
 
@@ -993,6 +1079,8 @@ function consumed(payload: unknown): Optional<Usage> {
 /**
  * States what an interaction response or streamed event reports about its interaction.
  *
+ * An event ending the interaction without stating a status reports the status the event implies.
+ *
  * @param payload The interaction, or the streamed event, to inspect
  *
  * @returns The id, model, status and usage stated by `payload`, each left out where it states none; events not
@@ -1008,7 +1096,7 @@ function interaction(payload: unknown): Interaction {
 
 	const id = state["id"] ?? state["interaction_id"];
 	const model = state["model"] ?? state["agent"];
-	const status = state["status"];
+	const status = state["status"] ?? (isString(type) ? Terminal.get(type) : undefined);
 	const usage = state["usage"];
 
 	return {
@@ -1023,6 +1111,27 @@ function interaction(payload: unknown): Interaction {
 			}
 		} : {})
 	};
+
+}
+
+/**
+ * Decodes a frame received on a live interaction connection.
+ *
+ * @param data The frame to decode, as text or as UTF-8 bytes
+ *
+ * @returns The events carried by `data`, either a batch or a single one; an empty list if `data` is not well-formed
+ */
+function framed(data: unknown): readonly unknown[] {
+
+	const text = isString(data) ? data
+		: data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? new TextDecoder().decode(data)
+			: undefined;
+
+	const payload: unknown = text === undefined ? undefined : safe(() => JSON.parse(text));
+
+	return isObject(payload) && isArray(payload["events"]) ? payload["events"]
+		: payload === undefined ? []
+			: [payload];
 
 }
 

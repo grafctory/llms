@@ -43,7 +43,7 @@ npm install @grafctory/llms-google  # this package
 
 Beyond the [guarantees] shared by all connectors, the client fixes these defects of the Gemini API and its SDK:
 
-- **Interactions**: interactions are paced and logged, and a background one is logged once, as soon as it finishes
+- **Interactions**: interactions are paced and logged, and a background or live one is logged once, when it finishes
 - **Retries**: `models` requests retry transient failures by default, as `interactions` requests already do
 - **Property order**: JSON responses list properties in the order the `responseJsonSchema` declares, not alphabetically
 - **Quota limits**: a model is held to the request limit the API states when it first rejects a request over it

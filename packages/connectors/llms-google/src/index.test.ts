@@ -979,6 +979,203 @@ describe("createGoogleAI", () => {
 
 		});
 
+		describe("live", () => {
+
+			/**
+			 * The callbacks the SDK hands a WebSocket factory, standing in for the internal type it does not export.
+			 */
+			type Callbacks = {
+
+				readonly onopen: () => void
+				readonly onmessage: (event: { readonly data: unknown }) => void
+				readonly onclose: (event: { readonly code: number }) => void
+
+			}
+
+			const update = { event_type: "interaction.status_update", interaction_id: "interaction", status: "in_progress" };
+
+			const completed = {
+				event_type: "interaction.completed",
+				interaction: { id: "interaction", status: "completed", usage: spent }
+			};
+
+			/**
+			 * Connects to a live interaction over a WebSocket double, returning the connection along with the server end
+			 * of the socket, which sends events one frame each, sends raw frames and closes the socket.
+			 */
+			async function connect(ai: GoogleGenAI) {
+
+				const create = vi.fn((_url: string, _headers: Record<string, string>, callbacks: Callbacks) => ({
+					connect: () => callbacks.onopen(),
+					send: () => {},
+					close: () => {}
+				}));
+
+				Object.assign(ai.interactions, { webSocketFactory: { create } });
+
+				const connection = await ai.interactions.connect("interaction");
+				const callbacks = create.mock.calls[0]?.[2];
+
+				return {
+					connection,
+					send: (...events: readonly unknown[]) => events.forEach(event =>
+						callbacks?.onmessage({ data: JSON.stringify(event) })
+					),
+					frame: (data: unknown) => callbacks?.onmessage({ data }),
+					close: () => callbacks?.onclose({ code: 1000 })
+				};
+
+			}
+
+			/**
+			 * Creates a client whose interactions are created idle, as live ones are, then answer polls as completed.
+			 */
+			async function created(labels?: Lazy<Labels>) {
+
+				const ai = client(transport(interaction({ status: "idle" }), interaction({ usage: spent })), {
+					...(labels ? { labels } : {})
+				});
+
+				await ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
+
+				return ai;
+
+			}
+
+			it("never logs a live interaction at creation", async () => {
+
+				await created();
+
+				expect(usages()).toEqual([]);
+
+			});
+
+			it("logs a live interaction once a poll first shows it completed, under its creation labels", async () => {
+
+				await (await created({ job: "load" })).interactions.get("interaction");
+
+				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+			});
+
+			it("waits on a live interaction requiring action, while logging any other requiring it", async () => {
+
+				const ai = client(transport(
+					interaction({ status: "idle" }),
+					interaction({ id: "background", status: "in_progress" }),
+					interaction({ status: "requires_action", usage: spent }),
+					interaction({ id: "background", status: "requires_action", usage: spent })
+				));
+
+				await ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
+				await ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped, background: true });
+
+				await ai.interactions.get("interaction");
+
+				expect(usages()).toEqual([]);
+
+				await ai.interactions.get("background");
+
+				expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", input: 11 })]);
+
+			});
+
+			it("logs a live interaction once it completes, under its creation labels", async () => {
+
+				const labels = vi.fn<() => Labels>()
+					.mockReturnValueOnce({ job: "one" })
+					.mockReturnValue({ job: "two" });
+
+				const ai = await created(labels);
+				const { connection, send } = await connect(ai);
+
+				send(completed);
+
+				await collect(connection.receive());
+				await ai.interactions.get("interaction");
+
+				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
+
+			});
+
+			it.each([
+				"interaction.cancelled",
+				"interaction.canceled"
+			])("logs a live interaction cancelled by %s with the usage the event states", async event_type => {
+
+				const { send } = await connect(await created());
+
+				send({ event_type, usage: spent });
+
+				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: {}, input: 11, output: 5, reasoning: 3 }]);
+
+			});
+
+			it("logs a live interaction the client did not create under the client labels", async () => {
+
+				const { send } = await connect(client(transport(), { labels: { job: "load" } }));
+
+				send({ ...completed, interaction: { ...completed.interaction, model: "gemini-3-flash" } });
+
+				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+			});
+
+			it("relays the events of a live interaction unchanged", async () => {
+
+				const events = [
+					update,
+					{ event_type: "step.delta", index: 0, delta: { type: "text", text: "prose" } },
+					completed
+				];
+
+				const { connection, send } = await connect(await created());
+
+				send(...events);
+
+				expect(await collect(connection.receive())).toEqual(events);
+
+			});
+
+			it.each([
+				{ label: "batched", data: JSON.stringify({ events: [update, completed] }), events: [update, completed] },
+				{ label: "binary", data: new TextEncoder().encode(JSON.stringify(completed)), events: [completed] }
+			])("relays and logs the events of $label frames", async ({ data, events }) => {
+
+				const { connection, frame } = await connect(await created());
+
+				frame(data);
+
+				expect(await collect(connection.receive())).toEqual(events);
+				expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", input: 11 })]);
+
+			});
+
+			it("logs nothing for a connection closed or detached before completion", async () => {
+
+				const ai = await created({ job: "load" });
+
+				const closed = await connect(ai);
+
+				closed.send(update);
+				closed.close();
+
+				const detached = await connect(ai);
+
+				detached.connection.detach();
+
+				expect(usages()).toEqual([]);
+
+				const resumed = await connect(ai);
+
+				resumed.send(completed);
+
+				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+			});
+
+		});
+
 	});
 
 	describe("labels", () => {
