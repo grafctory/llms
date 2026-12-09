@@ -107,6 +107,46 @@ describe("createGoogleAI", () => {
 	const looping = { tools: [tool], automaticFunctionCalling: { maximumRemoteCalls: 10 } };
 
 	/**
+	 * Generations cut short at the per-request token limit and continued by the SDK with a further request, each
+	 * answering its first hop with a continuation token, then completing on the second hop, every hop spending
+	 * `input` input and `output` output tokens.
+	 */
+	const continuations: readonly {
+		readonly label: string
+		readonly hop: (input: number, output: number) => Response
+		readonly last: (input: number, output: number) => Response
+		readonly issue: (ai: ReturnType<typeof client>) => Promise<unknown>
+		readonly limit: (body: Record<string, Record<string, unknown>>) => unknown
+	}[] = [
+		{
+			label: "content generation",
+			hop: (input, output) => Response.json({
+				candidates: [{
+					content: { role: "model", parts: [prose] },
+					finishReason: FinishReason.CONTINUATION,
+					continuationToken: "resume"
+				}],
+				usageMetadata: { promptTokenCount: input, candidatesTokenCount: output }
+			}),
+			last: (input, output) => generation({ usage: { promptTokenCount: input, candidatesTokenCount: output } }),
+			issue: ai => ai.models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap }),
+			limit: body => body.generationConfig?.maxOutputTokens
+		},
+		{
+			label: "model interaction",
+			hop: (input, output) => interaction({
+				id: "hop",
+				status: "requires_continuation",
+				continuation: "resume",
+				usage: { total_input_tokens: input, total_output_tokens: output }
+			}),
+			last: (input, output) => interaction({ usage: { total_input_tokens: input, total_output_tokens: output } }),
+			issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped }),
+			limit: body => body.generation_config?.max_output_tokens
+		}
+	];
+
+	/**
 	 * Collects the items of an async iterable, standing in for `Array.fromAsync`, which the ES2022 target lib lacks.
 	 */
 	async function collect<T>(items: AsyncIterable<T>): Promise<readonly T[]> {
@@ -135,14 +175,21 @@ describe("createGoogleAI", () => {
 	}
 
 	/**
-	 * Creates the wire response to an interaction request.
+	 * Creates the wire response to an interaction request, handing back a continuation token if one is given.
 	 */
-	function interaction({ id = "interaction", status = "completed", usage }: {
+	function interaction({ id = "interaction", status = "completed", continuation, usage }: {
 		readonly id?: string
 		readonly status?: string
+		readonly continuation?: string
 		readonly usage?: Record<string, number>
 	} = {}) {
-		return Response.json({ id, status, model: "gemini-3-flash", ...(usage ? { usage } : {}) });
+		return Response.json({
+			id,
+			status,
+			model: "gemini-3-flash",
+			...(continuation ? { continuation_token: continuation } : {}),
+			...(usage ? { usage } : {})
+		});
 	}
 
 	/**
@@ -320,6 +367,21 @@ describe("createGoogleAI", () => {
 
 		});
 
+		it.each(continuations)("issues every continuation request of a $label checked for the output cap", async ({
+			hop, last, issue, limit
+		}) => {
+
+			const dispatch = transport(hop(1, 1), last(1, 1));
+
+			await issue(client(dispatch));
+
+			const requests = await issued(dispatch);
+
+			expect(requests.map(({ body }) => limit(body))).toEqual([256, 256]);
+			expect(JSON.stringify(requests[1]?.body)).toContain(`"resume"`);
+
+		});
+
 		it.each([
 			{ mode: "plain", stream: false },
 			{ mode: "streamed", stream: true }
@@ -451,6 +513,18 @@ describe("createGoogleAI", () => {
 			await issue(client(dispatch));
 
 			expect(dispatch).toHaveBeenCalledTimes(2);
+
+		});
+
+		it.each(continuations)("resumes a continuation request of a $label rejected over the quota", async ({
+			hop, last, issue
+		}) => {
+
+			const dispatch = transport(hop(1, 1), exhausted("0s"), last(1, 1));
+
+			await issue(client(dispatch));
+
+			expect(dispatch).toHaveBeenCalledTimes(3);
 
 		});
 
@@ -792,6 +866,19 @@ describe("createGoogleAI", () => {
 				generation({ parts: [call], usage: { promptTokenCount: 10, candidatesTokenCount: 1 } }),
 				generation({ usage: { promptTokenCount: 20, candidatesTokenCount: 2 } })
 			), looping);
+
+			expect(usages()).toEqual([
+				expect.objectContaining({ input: 10, output: 1 }),
+				expect.objectContaining({ input: 20, output: 2 })
+			]);
+
+		});
+
+		it.each(continuations)("logs every continuation request of a $label on its own", async ({
+			hop, last, issue
+		}) => {
+
+			await issue(client(transport(hop(10, 1), last(20, 2))));
 
 			expect(usages()).toEqual([
 				expect.objectContaining({ input: 10, output: 1 }),

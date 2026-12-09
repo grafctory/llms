@@ -60,6 +60,13 @@ Beyond the [guarantees] shared by all connectors, the client fixes these defects
 > Interactions naming a Genie model must still state an output cap. The API is not known to enforce that cap on Genie
 > models. Their spend is reliably bounded only by the 120 s limit the API sets on every Genie session.
 
+> [!WARNING]
+>
+> A generation the API cuts short at its per-request token limit is continued by the SDK with further requests. The
+> output cap bounds the whole chain only for content generation on the Gemini API. On Vertex AI, and for interactions
+> on either platform, the cap may apply to each request, so continuation may multiply the output it allows. The SDK
+> continues by default, so disable automatic continuation where the total output must stay within the cap.
+
 # Usage
 
 See the [API reference](https://grafctory.github.io/llms/modules/_grafctory_llms-google.html).

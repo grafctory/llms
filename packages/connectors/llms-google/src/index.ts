@@ -143,6 +143,12 @@ const Labelled: ReadonlySet<string> = new Set([
  *   generating no tokens, such as embeddings, token counts and image or video generation, need no output cap. Requests
  *   submitted through a batch job are issued unchecked, so the caller must bound their output by other means.
  *
+ *   A generation the API cuts short at its per-request token limit is continued by the SDK with further requests,
+ *   unless the request disables automatic continuation. Every further request is checked, paced and logged as the
+ *   first one is. The output cap bounds the whole chain only for content generation on the Gemini API. On Vertex AI,
+ *   and for interactions on either platform, the cap may apply to each request of the chain, so continuation may
+ *   multiply the output it allows. Disable automatic continuation where the total output must stay within the cap.
+ *
  * - **Quota control**: every request naming a model is paced against a per-model adaptive throttle. A request rejected
  *   over the rate quota is resumed after the `RetryInfo` delay the API advertises, so a long run keeps within the quota
  *   instead of failing on 429 errors. The API states the request limit of a model only when rejecting a request over
