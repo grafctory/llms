@@ -53,7 +53,7 @@
     "@grafctory/llms": "^0.10.0",
     "@grafctory/llms-kit": "^0.10.0",
     "@grafctory/tape": "^0.14.0",
-    "openai": "~7.25.0"
+    "openai": "~7.71.0"
   },
   "devDependencies": {
     "@grafctory/llms-suite": "^0.10.0",

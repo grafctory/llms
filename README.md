@@ -64,7 +64,7 @@ Each connector package ships a drop-in replacement for the client of its vendor 
 client does, less the defects of the API and of the SDK it works around. Every client also holds all the models it
 reaches to the same guarantees, whichever provider serves them and whichever SDK surface issues their requests:
 
-- **Spend bounds**: a request stating no output cap, or a tool loop stating no turn limit, fails before reaching a model
+- **Spend bounds**: a request leaving unset a bound the API offers, such as an output cap, fails before reaching a model
 - **Rate quotas**: requests are paced per model, and those rejected over the quota resume after the advertised delay
 - **SDK retries**: other failures are left to the SDK retry policy, on by default and configured as on the vendor client
 - **Usage logging**: every request naming a model is logged with its model, labels and token usage, streamed or not
@@ -74,7 +74,8 @@ reaches to the same guarantees, whichever provider serves them and whichever SDK
 - **Complete results**: the `text` and `json` extractors fail on output the model withheld, refused or cut short
 
 Spend bounds are the one guarantee that changes what the vendor client accepts. A request stating its bounds still
-behaves exactly as on the vendor client. A request leaving them unstated fails before it costs anything.
+behaves exactly as on the vendor client. A request leaving them unstated fails before it costs anything. A request
+the API offers no bound for goes through unchanged. Each client documents which requests these are.
 
 A long run thus keeps within the quota instead of failing, and a cost spike can be traced from the log alone to the
 job causing it. Each connector package lists the defects its client fixes for its own provider alone.

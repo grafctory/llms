@@ -28,6 +28,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rather than `v1beta`: set `apiVersion: "v1beta"` in the client options, or `GOOGLE_GENAI_API_VERSION=v1beta`, to keep
   using features served on `v1beta` alone. Video generation is no longer offered on the Gemini Developer API, and
   `CodeExecutionResultStep.result` changes type. A server answering 529 is now retried by the SDK retry policy
+- **Breaking**: `@grafctory/llms-openai` moves to `openai` 7.71, re-exporting its surface
+  ([#27](https://github.com/grafctory/llms/issues/27)). No type is removed, but some no longer accept what they did:
+  the `limit` of the agent, session, vault and credential list params and the `after` and `limit` of artifact list
+  params reject `null`, and `AgentSession` and its session events require `spend_control`. About 200 unions gain
+  variants, such as the automations agent tool, the `expired` and `suspended` environment states, the OCI external
+  storage provider and the `gif` and `svg` image formats, so code handling every variant of one must handle the new
+  ones. Clients served through the `vertex` provider keep every guarantee
+- **Breaking**: `createOpenAI` clients refuse an agent session stating no numeric `spend_control.limit`, and a session
+  update removing it, with a 400 error naming `spend_control` ([#20](https://github.com/grafctory/llms/issues/20)).
+  Sessions and their turns are paced under the model or agent they run, and each turn of the root agent or of a
+  subagent is logged once with the usage the API states for it. Automations are sent unchanged, and their scheduled
+  sessions are neither bounded, paced nor logged
+- `createOpenAI` documents Decisions requests as issued with no output cap check, since the API accepts none for them,
+  and the Responses and Decisions tool runners as held to their own `maxSteps` alone
+  ([#21](https://github.com/grafctory/llms/issues/21))
 - **Breaking**: `createGoogleAI` clients hold `interactions` requests to the same guarantees as `models` ones: pacing,
   quota recovery, labels and usage logging ([#13](https://github.com/grafctory/llms/issues/13)); function calling
   runs on the SDK loop, so the `usageMetadata` of a response states the usage of its last turn alone, and a function

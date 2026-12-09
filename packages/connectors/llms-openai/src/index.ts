@@ -102,6 +102,11 @@ const Billing: ReadonlySet<unknown> = new Set([
  */
 const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
 
+/**
+ * The statuses of an agent session turn that ended, whose usage is stated in full.
+ */
+const Ended: ReadonlySet<unknown> = new Set(["completed", "failed", "cancelled"]);
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -129,6 +134,9 @@ const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
  * A client is meant to be configured once by the consumer binding it, so that credentials and endpoint are settled for
  * a whole execution rather than repeated by each job that draws on the same models.
  *
+ * A client served by Vertex AI through the SDK `vertex` provider keeps every guarantee the client adds. Its requests
+ * are paced, checked and logged exactly as the requests the client addresses to the OpenAI API itself.
+ *
  * Quota control covers every request naming a model, whichever resource issues it and whatever the SDK version
  * offers. Each model is held to the requests per minute the API states for it in the `x-ratelimit-limit-requests`
  * header of its responses, and runs as fast as the throttle finds feasible until the first response states it. A
@@ -138,22 +146,43 @@ const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
  * quota left, for instance over its spend limit. Requests naming no model, such as listing files or models, and
  * requests whose payload cannot be sent twice, such as streamed uploads, are issued unpaced.
  *
+ * An agent session is paced under the model its agent runs, or under the saved agent it names through `agent_id`. Each
+ * turn posted to the session is paced under the same model or agent. A session update switching `agent.model` moves the
+ * turns that follow to the new model. Turns of a session the client did not create are issued unpaced until a response
+ * of this client states the model of the session, such as a session retrieval or an event stream.
+ *
  * Retrying is left to the SDK for everything but the rate quota, so `maxRetries` still governs recovery from network
  * failures and server errors exactly as it does on a client created directly through the SDK constructor.
  *
  * A request is refused unless it states every limit on its spend, as no default fits every task. A response request
  * must state `max_output_tokens`, a chat completion request either `max_completion_tokens` or `max_tokens`, and a
  * legacy completion request `max_tokens`. A request stating no output cap fails with a 400 error naming the model, the
- * labels and the missing field. The error is a `BadRequestError` the SDK never retries. A `chat.completions.runTools`
- * call must also state `maxChatCompletions` in its runner options, or it throws an {@link !Error Error}. Both checks
- * run before anything reaches the model, and a request stating its bounds is issued exactly as the SDK issues it.
- * Requests generating no tokens, such as embeddings and moderations, need no output cap. Requests submitted through a
- * batch job are issued unchecked, so the caller must bound their output by other means.
+ * labels and the missing field. The error is a `BadRequestError` the SDK never retries.
  *
- * The SDK tool runner of `chat.completions.runTools` resolves tool calls for at most the `maxChatCompletions` turns the
- * run states. A run fails with an {@link !Error Error} if the turn limit runs out while the model still requests
+ * An agent session must state a numeric `spend_control.limit`, as the API leaves the spend of a session unlimited
+ * otherwise. A session update setting `spend_control` or its limit to `null` would remove that bound, so it is refused
+ * as well. Either request fails with the same `BadRequestError`, naming `spend_control` and the labels. The error also
+ * names the model of a new session, or else the id of the session being updated.
+ *
+ * Every check runs before anything reaches the model, and a request stating its bounds is issued exactly as the SDK
+ * issues it. Requests generating no tokens, such as embeddings and moderations, need no output cap. Requests submitted
+ * through a batch job are issued unchecked, so the caller must bound their output by other means.
+ *
+ * Decisions requests are issued unchecked too, as the API accepts no output cap for them. Their answers stay short, as
+ * a request asks at most 400 questions, each answered by a yes or no, a choice or a score. No request field bounds the
+ * tokens the model spends reasoning over those questions, so the caller must bound reasoning by other means.
+ *
+ * A `chat.completions.runTools` call must state `maxChatCompletions` in its runner options, or it throws an
+ * {@link !Error Error} before any request is issued. The SDK tool runner then resolves tool calls for at most the turns
+ * the run states. A run fails with an {@link !Error Error} if the turn limit runs out while the model still requests
  * tool calls, so a generation cut short is never returned as complete. A run forcing a single function call through
  * `tool_choice` still ends after that call, as the SDK intends, and a caller's `afterCompletion` keeps running.
+ *
+ * The SDK `ResponsesToolRunner` and `DecisionsToolRunner` drive their tool loops from outside the client. The client
+ * never sees their `maxSteps` limit, so a run is held to the runner's own limit alone, 20 steps by default. Each step
+ * of a `ResponsesToolRunner` run is a response request, refused unless it states `max_output_tokens` and logged on its
+ * own. A refused step fails the run with a `ResponsesToolRunnerError`, which does not name the missing field. Each step
+ * of a `DecisionsToolRunner` run is a Decisions request, issued unchecked and logged on its own.
  *
  * Every response to a request naming a model, streamed or not, is logged with its model, labels and token usage, one
  * entry per request, so a cost spike can be traced to the job causing it from the log alone: OpenAI billing is split
@@ -166,6 +195,13 @@ const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
  * stream or cancellation. A finished response the client did not create is logged under the model it states and the
  * client labels. No response is ever logged twice, however often it is retrieved.
  *
+ * Each ended turn of an agent session is logged once, with the token usage the API states for it, under the labels of
+ * its session. A session the client created carries its creation labels, and any other session carries the client
+ * labels. Turns of the root agent and of subagents are logged alike, each on its own. The entry states the model the
+ * turn names, or else the model of its session, or else the agent running the turn. It is written as soon as a response
+ * of this client reports the turn ended, such as an event of a session stream, a streamed session creation or a turn
+ * retrieval. The API reports usage on a best effort basis, and the client logs it exactly as stated.
+ *
  * Labels are attached as `metadata` to response requests and to chat completion requests setting `store`, as the API
  * keeps metadata only on stored objects and the other endpoints accept none; other requests carry labels in the log
  * alone. The API accepts at most 16 entries, with keys of up to 64 characters and values of up to 512 characters. The
@@ -177,6 +213,18 @@ const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
  * > A client authenticated with X.509 workload identity credentials is served by the SDK transport alone: its requests
  * > are neither paced nor logged, and carry no labels beyond the `metadata` each request states for itself. They are
  * > not refused for stating no output cap either, so bound their spend by other means.
+ *
+ * > [!WARNING]
+ * >
+ * > An automation is issued unchanged, as its request states no spend bound for the sessions it schedules. Those
+ * > sessions run on the server and never pass through the client. The client neither bounds, paces nor logs them, so
+ * > the caller must bound the spend of every scheduled session by other means of its own.
+ *
+ * > [!WARNING]
+ * >
+ * > The usage of a turn is logged only once it reaches the client. The API states the usage of a root turn for the
+ * > root agent alone, and the usage of each subagent turn on its own. A turn whose usage never reaches the client is
+ * > never logged, as when the events of a root turn or the turns of a subagent are never read.
  *
  * @see [Rate limits][rate-limits]
  * @see [API error codes][error-codes]
@@ -210,7 +258,12 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	const running = new Map<string, Source>();
 
 	/**
-	 * The responses whose usage was already logged, retained so that later polls never log them again.
+	 * The agent sessions known to the client, with the model or agent their turns are paced and logged under.
+	 */
+	const sessions = new Map<string, Source>();
+
+	/**
+	 * The responses and agent session turns already logged, retained so that later polls never log them again.
 	 */
 	const logged = new Set<string>();
 
@@ -239,7 +292,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	 * @param init The request to dispatch
 	 *
 	 * @returns The response to `init`, resumed as many times as the rate quota requires; a 400 response if the request
-	 *          generates tokens and states no output cap, in which case it never reaches the model
+	 *          leaves its spend unbounded, in which case it never reaches the model
 	 *
 	 * @throws {@link !TypeError TypeError} If the request cannot be dispatched
 	 */
@@ -250,10 +303,15 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 		const model = target(body, payload);
 		const path = new URL(input instanceof Request ? input.url : input).pathname;
 		const method = (input instanceof Request ? input.method : init?.method ?? "GET").toUpperCase();
+		const route = routed(path, method);
 
 		if ( polled(path, method) ) {
 
 			return await track(await dispatch(input, init), responded(undefined));
+
+		} else if ( route !== undefined ) {
+
+			return await steered(route, payload, input, init);
 
 		} else if ( model === undefined ) { // no model to pace against
 
@@ -266,7 +324,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 			if ( missing !== undefined ) {
 
-				return refused(model, tags, missing);
+				return refused(`model <${model}>`, tags, missing, "output cap");
 
 			} else {
 
@@ -307,6 +365,111 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 			return delay === undefined ? response : error(new Limited(delay));
 
 		});
+
+	}
+
+	/**
+	 * Dispatches a request on agent sessions.
+	 *
+	 * A session creation is paced under the model or the agent it names. A turn is paced under those of its session,
+	 * once the client knows them. Any other request on sessions is issued unpaced.
+	 *
+	 * @param route The kind of request on agent sessions
+	 * @param payload The parsed request body, if any
+	 * @param input The endpoint the request is addressed to
+	 * @param init The request to dispatch
+	 *
+	 * @returns The response to `init`, resumed as many times as the rate quota requires if paced; a 400 response if the
+	 *          request leaves the spend of its session unbounded, in which case it never reaches the API
+	 */
+	async function steered(
+		route: Route,
+		payload: unknown,
+		input: string | URL | Request,
+		init?: RequestInit
+	): Promise<Response> {
+
+		const tags = eager(labels);
+		const known = route.kind === "update" || route.kind === "turn" ? sessions.get(route.id) : undefined;
+		const agent = route.kind === "create" || route.kind === "update" ? named(payload) : undefined;
+		const model = route.kind === "create" ? agent : route.kind === "turn" ? known?.model : undefined;
+		const missing = unbounded(route, payload);
+
+		if ( missing !== undefined ) {
+
+			const subject = route.kind === "update" ? `session <${route.id}>` : `model <${model}>`;
+
+			return refused(subject, tags, missing, "spend limit");
+
+		} else {
+
+			const response = model === undefined
+				? await dispatch(input, init)
+				: await paced(model, () => dispatch(input, init));
+
+			const source = agent === undefined ? undefined : { model: agent, tags: known?.tags ?? tags };
+
+			return await track(response, sessioned(source));
+
+		}
+
+	}
+
+	/**
+	 * Creates the settlement keeping track of the agent sessions and turns a response reports on.
+	 *
+	 * A session the client created, or switched to another model, is kept under `source`. Any other session is kept
+	 * under the model stated by the first response naming it, with the client labels computed when that response
+	 * arrives. Each ended turn stating its usage is logged once, whether of the root agent or of a subagent. Its entry
+	 * carries the labels of its session and the model the turn states, or else the model of its session.
+	 *
+	 * @param source The model and labels the request sets for its session, if it creates or switches one
+	 *
+	 * @returns A settlement acting on each payload of the response as it arrives
+	 */
+	function sessioned(source: Optional<Source>): Settlement<undefined> {
+
+		// a session event stream may stay open across many turns, so each payload is acted on as soon as it arrives
+
+		return {
+
+			initial: undefined,
+
+			reduce: (state, payload) => {
+
+				carried(payload).forEach(item => {
+
+					const session = held(item);
+					const turn = ended(item);
+
+					if ( session !== undefined ) {
+
+						const origin = source ?? sessions.get(session.id) ?? (session.model === undefined
+							? undefined
+							: { model: session.model, tags: eager(labels) });
+
+						if ( origin !== undefined ) {
+							sessions.set(session.id, origin);
+						}
+
+					} else if ( turn !== undefined && !logged.has(turn.id) ) {
+
+						const origin = sessions.get(turn.session) ?? { model: turn.agent, tags: eager(labels) };
+
+						logged.add(turn.id);
+						charge(turn.model ?? origin.model, origin.tags, turn.usage);
+
+					}
+
+				});
+
+				return state;
+
+			},
+
+			settle: () => {}
+
+		};
 
 	}
 
@@ -576,6 +739,38 @@ type Reply = {
 
 }
 
+/**
+ * The kind of a request on agent sessions.
+ */
+type Route =
+	| { readonly kind: "create" }
+	| { readonly kind: "update", readonly id: string }
+	| { readonly kind: "turn", readonly id: string }
+	| { readonly kind: "read" }
+
+/**
+ * What a payload states about an agent session.
+ */
+type Held = {
+
+	readonly id: string
+	readonly model?: string
+
+}
+
+/**
+ * What a payload states about an ended turn of the root agent or of a subagent.
+ */
+type Spent = {
+
+	readonly id: string
+	readonly session: string
+	readonly agent: string
+	readonly model?: string
+	readonly usage: Usage
+
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -667,6 +862,22 @@ function target(body: RequestInit["body"], payload: unknown): Optional<string> {
 }
 
 /**
+ * States the model or the agent an agent session request names.
+ *
+ * @param payload The parsed body of a session creation or update request
+ *
+ * @returns The `agent.model` named by `payload`, or else its `agent_id`; undefined if it names neither
+ */
+function named(payload: unknown): Optional<string> {
+
+	const agent = isObject(payload) && isObject(payload["agent"]) ? payload["agent"]["model"] : undefined;
+	const id = isObject(payload) ? payload["agent_id"] : undefined;
+
+	return isString(agent) ? agent : isString(id) ? id : undefined;
+
+}
+
+/**
  * States whether a request reports on a response created earlier.
  *
  * @param path The path of the endpoint the request is addressed to
@@ -678,6 +889,43 @@ function polled(path: string, method: string): boolean {
 
 	return method === "GET" && /\/responses\/[^/]+$/.test(path)
 		|| method === "POST" && /\/responses\/[^/]+\/cancel$/.test(path);
+
+}
+
+/**
+ * States the kind of a request on agent sessions.
+ *
+ * @param path The path of the endpoint the request is addressed to
+ * @param method The HTTP method of the request
+ *
+ * @returns The kind of the request, if it is addressed to agent sessions; undefined otherwise
+ */
+function routed(path: string, method: string): Optional<Route> {
+
+	const match = /\/agents\/sessions(?:\/([^/]+)(\/events)?)?$/.exec(path);
+	const id = match?.[1];
+
+	if ( !/\/agents\/sessions(\/|$)/.test(path) ) {
+
+		return undefined;
+
+	} else if ( method !== "POST" || match === null ) {
+
+		return { kind: "read" };
+
+	} else if ( id === undefined ) {
+
+		return { kind: "create" };
+
+	} else if ( match[2] === undefined ) {
+
+		return { kind: "update", id };
+
+	} else {
+
+		return { kind: "turn", id };
+
+	}
 
 }
 
@@ -718,22 +966,52 @@ function uncapped(path: string, payload: unknown): Optional<string> {
 }
 
 /**
- * Answers a request stating no output cap on behalf of the API, so that it never reaches the model.
+ * Identifies the spend limit field an agent session request leaves unstated or removes.
  *
- * @param model The model the request targets
- * @param labels The labels of the request
- * @param field The output cap field the request leaves unstated
+ * @param route The kind of request on agent sessions
+ * @param payload The parsed request body, if any
  *
- * @returns A 400 response the SDK raises as a `BadRequestError` and never retries, naming `model`, `labels` and `field`
+ * @returns `spend_control` for a session creation stating no numeric spend limit, or for a session update setting
+ *          `spend_control` or its limit to `null`; undefined for any other request
  */
-function refused(model: string, labels: Labels, field: string): Response {
+function unbounded(route: Route, payload: unknown): Optional<string> {
+
+	const control = isObject(payload) ? payload["spend_control"] : undefined;
+
+	if ( route.kind === "create" ) {
+
+		return isObject(control) && typeof control["limit"] === "number" ? undefined : "spend_control";
+
+	} else if ( route.kind === "update" ) {
+
+		return control === null || isObject(control) && control["limit"] === null ? "spend_control" : undefined;
+
+	} else {
+
+		return undefined;
+
+	}
+
+}
+
+/**
+ * Answers a request stating no spend bound on behalf of the API, so that it never reaches the model.
+ *
+ * @param subject What the request is addressed to, such as `model <gpt-5>`
+ * @param labels The labels of the request
+ * @param field The field the request leaves unstated
+ * @param bound What `field` bounds, such as `output cap`
+ *
+ * @returns A 400 response naming `field`, `subject` and `labels`, raised as a `BadRequestError` the SDK never retries
+ */
+function refused(subject: string, labels: Labels, field: string, bound: string): Response {
 
 	return Response.json({
 		error: {
 			type: "invalid_request_error",
 			code: null,
 			param: field,
-			message: `missing <${field}> output cap for model <${model}> with labels [${listed()}]`
+			message: `missing <${field}> ${bound} for ${subject} with labels [${listed()}]`
 		}
 	}, { status: 400 });
 
@@ -893,6 +1171,91 @@ function reply(payload: unknown): Reply {
 		...(isBoolean(background) ? { background } : {}),
 		...(usage !== undefined ? { usage } : {})
 	};
+
+}
+
+/**
+ * Lists the objects an agent session response or streamed event reports on.
+ *
+ * @param payload The response, or the streamed event, to inspect
+ *
+ * @returns `payload` itself, with the session, the turn and the page items it carries, if any; a turn carried by a
+ *          streamed event takes on the token usage the event states for it, if any
+ */
+function carried(payload: unknown): readonly unknown[] {
+
+	if ( !isObject(payload) ) {
+
+		return [];
+
+	} else {
+
+		const { session, turn, usage, data } = payload;
+
+		return [
+			payload,
+			session,
+			isObject(turn) && isObject(usage) ? { ...turn, usage } : turn,
+			...(isArray(data) ? data : [])
+		];
+
+	}
+
+}
+
+/**
+ * States what an object reports about an agent session.
+ *
+ * @param item The object to inspect
+ *
+ * @returns The id of the agent session `item` describes and the model its agent runs, if stated; undefined otherwise
+ */
+function held(item: unknown): Optional<Held> {
+
+	if ( !isObject(item) || item["object"] !== "agent.session" || !isString(item["id"]) ) {
+
+		return undefined;
+
+	} else {
+
+		const model = isObject(item["agent"]) ? item["agent"]["model"] : undefined;
+
+		return { id: item["id"], ...(isString(model) ? { model } : {}) };
+
+	}
+
+}
+
+/**
+ * States what an object reports about an ended turn of the root agent or of a subagent.
+ *
+ * @param item The object to inspect
+ *
+ * @returns The ids of the turn `item` describes, of its session and of its agent, with the model and the token usage it
+ *          states; undefined if `item` describes no turn, a turn still running, or a turn stating no usage
+ */
+function ended(item: unknown): Optional<Spent> {
+
+	const usage = consumed(item);
+
+	if ( !isObject(item) || item["object"] !== "agent.session.turn" || usage === undefined ) {
+
+		return undefined;
+
+	} else {
+
+		const { id, session_id, agent_id, model, status } = item;
+
+		return isString(id) && isString(session_id) && Ended.has(status) ? {
+				id,
+				session: session_id,
+				agent: isString(agent_id) ? agent_id : "",
+				...(isString(model) ? { model } : {}),
+				usage
+			}
+			: undefined;
+
+	}
 
 }
 
