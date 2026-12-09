@@ -54,6 +54,12 @@ provider needs.
 A provider package is a drop-in replacement for its vendor SDK: its value is a patched client working around API and
 SDK quirks without the consumer knowing about them. Every provider package therefore holds to the same contract:
 
+- **Fix, never redesign**: the client only fixes bugs, inconsistencies, gaps and other glitches of the API and the SDK;
+  it never modifies or extends a behaviour the SDK provides as designed, even where another design looks preferable,
+  so a consumer switching from the vendor client sees the same behaviour, less its defects
+- **Same checks everywhere**: the guarantees a client adds hold for every model it reaches, whichever provider and SDK
+  surface serve it, and the same test cases verify them across all of them, so a model is never left with weaker
+  guarantees because it is served differently
 - **Re-export the whole SDK**: `export * from "<sdk>"` in `src/index.ts`, plus `export { default } from "<sdk>"`
   where the SDK has a default export, so consumers import SDK values and types from the provider package alone and
   they always match the client; a test asserts that every SDK export comes through unchanged
