@@ -74,6 +74,8 @@ SDK quirks without the consumer knowing about them. Every provider package there
   package (`version-manager:semver`)
 - **Docs stay ours**: the shared TypeDoc `excludeExternals` keeps the re-exported SDK out of the generated site, which
   links SDK symbols to the vendor reference through `externalSymbolLinkMappings`
+- **Reviewed monthly**: the `monitor.yml` workflow opens a review issue each month, and the local `provider-review`
+  skill guides the review; a new connector adds its SDK, changelog and deprecation sources to the skill's table
 
 # Shared Utilities
 

@@ -1,0 +1,51 @@
+name: Monitor
+
+on:
+  schedule:
+    - cron: '0 6 1 * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+
+  monitor:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/workflows/monitor.md
+          sparse-checkout-cone-mode: false
+
+      - name: Open review issue
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL=$(gh issue create \
+            --repo "$GITHUB_REPOSITORY" \
+            --type Task \
+            --title "Review provider updates ($(date -u +%Y-%m))" \
+            --body-file .github/workflows/monitor.md)
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      # Issues opened with the workflow token trigger no other workflow, so forward.yml never adds this one to the project
+
+      - name: Generate app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FORWARD_APP_ID }}
+          private-key: ${{ secrets.FORWARD_APP_KEY }}
+          owner: grafctory
+
+      - name: Forward to project
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_URL: ${{ steps.issue.outputs.url }}
+        run: gh project item-add 1 --owner grafctory --url "$ISSUE_URL"
