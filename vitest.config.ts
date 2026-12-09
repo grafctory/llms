@@ -32,7 +32,7 @@ export default defineConfig({
 
 		typecheck: {
 			include: ["**/src/**/*.test-d.ts"],
-			tsconfig: "packages/llms/tsconfig.json"
+			tsconfig: "packages/components/llms/tsconfig.json"
 		}
 
 	}

@@ -16,7 +16,7 @@
 
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQuota, type Quota } from "./quotas.js";
+import { createQuota, Limited, type Quota } from "./quotas.js";
 
 
 describe("createQuota", () => {
@@ -76,6 +76,41 @@ describe("createQuota", () => {
 			const request = vi.fn<() => Promise<string>>().mockRejectedValue(rejection);
 
 			await expect(createQuota("model").submit(request, recover)).rejects.toBe(rejection);
+			expect(request).toHaveBeenCalledTimes(1);
+
+		});
+
+		it("resumes a request rejected as rate-limited unless a recovery is given", async () => {
+
+			const request = vi.fn<() => Promise<string>>()
+				.mockRejectedValueOnce(new Limited(0))
+				.mockResolvedValueOnce("value");
+
+			expect(await createQuota("model").submit(request)).toBe("value");
+			expect(request).toHaveBeenCalledTimes(2);
+
+		});
+
+		it("resumes a request rejected as rate-limited after the delay it states", async () => {
+
+			const request = vi.fn<() => Promise<string>>()
+				.mockRejectedValueOnce(new Limited(100))
+				.mockResolvedValueOnce("value");
+
+			const start = Date.now();
+
+			await createQuota("model").submit(request);
+
+			expect(Date.now()-start).toBeGreaterThanOrEqual(95);
+
+		});
+
+		it("rejects with any other rejection unless a recovery is given", async () => {
+
+			const rejection = new Error("fatal");
+			const request = vi.fn<() => Promise<string>>().mockRejectedValue(rejection);
+
+			await expect(createQuota("model").submit(request)).rejects.toBe(rejection);
 			expect(request).toHaveBeenCalledTimes(1);
 
 		});

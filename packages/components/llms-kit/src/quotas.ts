@@ -63,13 +63,14 @@ export type Quota = {
 	 *
 	 * @param request The request to submit, issued anew on every attempt
 	 * @param recover The recovery deciding whether a rejection is retried: returns the delay in ms the request is to
-	 *                be retried after, 0 leaving the pace to the throttle, or undefined to give up with the rejection
+	 *                be retried after, 0 leaving the pace to the throttle, or undefined to give up with the rejection;
+	 *                if omitted, a {@link Limited} rejection is retried after the delay it states, and any other ends it
 	 *
 	 * @returns The value `request` resolves to, once an attempt succeeds
 	 *
 	 * @throws The rejection of the last attempt, if `recover` gives up on it
 	 */
-	submit<V>(request: () => Promise<V>, recover: (error: unknown) => Optional<number>): Promise<V>
+	submit<V>(request: () => Promise<V>, recover?: (error: unknown) => Optional<number>): Promise<V>
 
 	/**
 	 * Caps the pace of the model at the request limit the provider advertises for it.
@@ -83,6 +84,38 @@ export type Quota = {
 	 * @throws {@link !TypeError TypeError} If `limit` is neither undefined nor a positive finite number
 	 */
 	limit(limit: Optional<number>): void
+
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/**
+ * Rejection of a request over the rate quota.
+ *
+ * Lets a request tell its {@link Quota} that the provider rejected it over the rate quota, so the quota retries it
+ * after the delay the provider advertises instead of failing it. A request raises it only where it knows the rejection
+ * can be recovered from, and the quota consumes it, so it never reaches the caller of {@link Quota.submit}.
+ */
+export class Limited extends Error {
+
+	/**
+	 * The delay in ms the request is to be retried after, or 0 to leave the pace to the throttle.
+	 */
+	readonly delay: number;
+
+	/**
+	 * Creates a rejection over the rate quota.
+	 *
+	 * @param delay The delay in ms the request is to be retried after, or 0 to leave the pace to the throttle
+	 */
+	constructor(delay: number) {
+
+		super(`exceeded rate quota with delay <${delay}> ms`);
+
+		this.delay = delay;
+
+	}
 
 }
 
@@ -131,7 +164,10 @@ export function createQuota(model: string): Quota {
 
 	}
 
-	function submit<V>(request: () => Promise<V>, recover: (error: unknown) => Optional<number>): Promise<V> {
+	function submit<V>(
+		request: () => Promise<V>,
+		recover: (error: unknown) => Optional<number> = error => error instanceof Limited ? error.delay : undefined
+	): Promise<V> {
 
 		return pace.throttle.retry(request, {
 
@@ -158,7 +194,7 @@ export function createQuota(model: string): Quota {
 	function limit(limit: Optional<number>): void {
 
 		const $limit = assert(limit, limit => limit === undefined || Number.isFinite(limit) && limit > 0,
-			`illegal request limit <${limit}>`
+			`invalid request limit <${limit}>`
 		);
 
 		const floor = $limit === undefined ? pace.floor : Math.min(Math.ceil(60*1000/$limit), Ceiling);

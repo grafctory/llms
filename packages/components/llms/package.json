@@ -22,7 +22,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/grafctory/llms.git",
-    "directory": "packages/llms"
+    "directory": "packages/components/llms"
   },
   "type": "module",
   "sideEffects": false,
@@ -31,13 +31,9 @@
       "@grafctory/source": "./src/vectors.ts",
       "default": "./dist/vectors.js"
     },
-    "./quotas": {
-      "@grafctory/source": "./src/quotas.ts",
-      "default": "./dist/quotas.js"
-    },
-    "./usage": {
-      "@grafctory/source": "./src/usage.ts",
-      "default": "./dist/usage.js"
+    "./labels": {
+      "@grafctory/source": "./src/labels.ts",
+      "default": "./dist/labels.js"
     }
   },
   "files": [
@@ -54,8 +50,7 @@
     "check": "npx vitest --typecheck run"
   },
   "dependencies": {
-    "@grafctory/core": "^0.15.0",
-    "@grafctory/tape": "^0.14.0"
+    "@grafctory/core": "^0.15.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",

@@ -15,16 +15,18 @@
  */
 
 /**
- * Model usage tracing.
+ * Model cost attribution.
  *
- * Attributes model calls to the source of their cost, such as the job or team issuing them, and logs the tokens each
- * call consumes with its labels, so that spend can be traced to its source from the log and in provider billing
- * reports.
+ * Attributes model requests to the source of their cost, such as the job or team issuing them. Every model connector
+ * logs each request it issues with its {@link Labels} and its token {@link Usage}, so a cost spike can be traced to
+ * the job causing it from the log alone, and from the provider billing reports where the provider accepts labels.
+ *
+ * Each entry is logged at the `info` level under the category `["/", model]`, naming the model the request was
+ * submitted to. Its properties state the `model`, the `labels` of the request and its `input`, `output` and
+ * `reasoning` tokens, as {@link Usage} defines them, so a log sink can aggregate spend by any label it carries.
  *
  * @module
  */
-
-import { log } from "@grafctory/tape";
 
 
 /**
@@ -33,8 +35,8 @@ import { log } from "@grafctory/tape";
  * Identify the source the {@link Usage} of a request is attributed to: each key names a label, such as `job` or
  * `team`, and its value identifies the source along that label, such as `events-loader` or `data`.
  *
- * The labels of a request are logged with its usage (see {@link charge}). Where the provider accepts them, they are
- * also attached to the request itself, so its cost is split by source in the provider billing reports as well.
+ * The labels of a request are logged with its usage. Where the provider accepts them, they are also attached to the
+ * request itself, so its cost is split by source in the provider billing reports as well.
  *
  * > [!NOTE]
  * >
@@ -56,8 +58,7 @@ export type Labels = {
 /**
  * Token usage of a model request.
  *
- * States what a request consumed in the terms all providers bill by, so usage logged for any of them reads alike. Usage
- * is attributed to its source by the {@link Labels} of the request, and logged together with them by {@link charge}.
+ * States what a request consumed in the terms all providers bill by, so usage logged for any of them reads alike.
  */
 export type Usage = {
 
@@ -75,27 +76,5 @@ export type Usage = {
 	 * The output tokens the request spent on reasoning alone.
 	 */
 	readonly reasoning: number
-
-}
-
-
-////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-/**
- * Logs the token usage of a model request.
- *
- * Meant for model connectors, which log every request they issue. Each entry is filed under the model and states the
- * labels and tokens of the request, so a cost spike can be traced to its source from the log alone.
- *
- * @param model The id of the model the request was submitted to
- * @param labels The labels identifying the cost source of the request
- * @param usage The tokens the request consumed
- */
-export function charge(model: string, labels: Labels, usage: Usage): void {
-
-	log(["/", model]).info(
-		"tokens {input} in · {output} out · {reasoning} reasoning · {labels}",
-		{ model, labels, ...usage }
-	);
 
 }

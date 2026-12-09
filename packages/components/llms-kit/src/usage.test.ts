@@ -16,7 +16,24 @@
 
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { charge } from "./usage.js";
+import { charge, stated } from "./usage.js";
+
+
+describe("stated", () => {
+
+	it("reads the string-valued entries of an object", async () => {
+
+		expect(stated({ job: "load", count: 1, team: "data", nested: {} })).toEqual({ job: "load", team: "data" });
+
+	});
+
+	it.each([undefined, null, "job", 1, ["job"]])("reads no label from %j", async value => {
+
+		expect(stated(value)).toEqual({});
+
+	});
+
+});
 
 
 describe("charge", () => {

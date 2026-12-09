@@ -1,0 +1,1038 @@
+/*
+ * Copyright © 2026 Metreeca srl
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import * as sdk from "@google/genai";
+import {
+	ApiError,
+	type CallableTool,
+	EmbedContentResponse,
+	FinishReason,
+	GenerateContentResponse,
+	type GenerateContentResponseUsageMetadata,
+	type GoogleGenAIOptions,
+	type Part
+} from "@google/genai";
+import type { Lazy } from "@grafctory/core";
+import type { Labels } from "@grafctory/llms/labels";
+import { configureSync, resetSync, type Sink } from "@grafctory/tape";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import * as connectors from "./index.js";
+import { createGoogleAI, embedding, json, text as output } from "./index.js";
+
+
+/**
+ * Records the request limits advertised to the quotas the connector opens, as model and limit pairs.
+ */
+const limits = vi.hoisted(() => vi.fn<(model: string, limit: number) => void>());
+
+vi.mock("@grafctory/llms-kit/quotas", async importOriginal => {
+
+	const actual = await importOriginal<typeof import("@grafctory/llms-kit/quotas")>();
+
+	return {
+
+		...actual,
+
+		createQuota: (model: string) => {
+
+			const quota = actual.createQuota(model);
+
+			return {
+				...quota,
+				limit: (value: number) => {
+					limits(model, value);
+					quota.limit(value);
+				}
+			};
+
+		}
+
+	};
+
+});
+
+
+/**
+ * Creates a response carrying a single candidate, with model content only if parts are given.
+ */
+function generated({ parts, finishReason = FinishReason.STOP, usage }: {
+
+	readonly parts?: readonly Part[]
+	readonly finishReason?: FinishReason
+	readonly usage?: GenerateContentResponseUsageMetadata
+
+}): GenerateContentResponse {
+
+	return Object.assign(new GenerateContentResponse(), {
+		candidates: [{ finishReason, ...(parts ? { content: { role: "model", parts: [...parts] } } : {}) }],
+		usageMetadata: usage
+	});
+
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+describe("createGoogleAI", () => {
+
+	const prose: Part = { text: "prose" };
+	const call: Part = { functionCall: { name: "lookup", args: {} } };
+	const result: Part = { functionResponse: { name: "lookup", response: {} } };
+
+	const tool: CallableTool = {
+		tool: async () => ({ functionDeclarations: [{ name: "lookup" }] }),
+		callTool: async () => [result]
+	};
+
+	const vertex: GoogleGenAIOptions = { vertexai: true, project: "test", location: "us-central1", apiKey: "test" };
+
+	/**
+	 * Collects the items of an async iterable, standing in for `Array.fromAsync`, which the ES2022 target lib lacks.
+	 */
+	async function collect<T>(items: AsyncIterable<T>): Promise<readonly T[]> {
+
+		const collected: T[] = []; // ;(mutation) accumulates async iteration, which has no functional form in ES2022
+
+		for await (const item of items) { // ;(loop) drains an async iterable, one item at a time
+			collected.push(item);
+		}
+
+		return collected;
+
+	}
+
+	/**
+	 * Creates the wire response to a content generation request, carrying a single candidate.
+	 */
+	function generation({ parts = [prose], usage }: {
+		readonly parts?: readonly Part[]
+		readonly usage?: GenerateContentResponseUsageMetadata
+	} = {}) {
+		return Response.json({
+			candidates: [{ content: { role: "model", parts }, finishReason: FinishReason.STOP }],
+			...(usage ? { usageMetadata: usage } : {})
+		});
+	}
+
+	/**
+	 * Creates the wire response to an interaction request.
+	 */
+	function interaction({ id = "interaction", status = "completed", usage }: {
+		readonly id?: string
+		readonly status?: string
+		readonly usage?: Record<string, number>
+	} = {}) {
+		return Response.json({ id, status, model: "gemini-3-flash", ...(usage ? { usage } : {}) });
+	}
+
+	/**
+	 * Creates a server-sent event stream carrying the given payloads.
+	 */
+	function events(...payloads: readonly unknown[]) {
+		return new Response(payloads.map(payload => `data: ${JSON.stringify(payload)}\r\n\r\n`).join(""), {
+			headers: { "content-type": "text/event-stream" }
+		});
+	}
+
+	/**
+	 * Creates a rejection over the rate quota, advertising a retry delay if one is given, and listing the violated
+	 * quotas as `QuotaFailure` violations, each naming the id and the limit of its quota.
+	 */
+	function exhausted(retryDelay?: string, violations: readonly {
+		readonly quotaId: string
+		readonly quotaValue: string
+	}[] = []) {
+		return Response.json({
+			error: {
+				code: 429,
+				message: "quota exhausted",
+				status: "RESOURCE_EXHAUSTED",
+				details: [
+					...(violations.length ? [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations }] : []),
+					...(retryDelay ? [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] : [])
+				]
+			}
+		}, { status: 429 });
+	}
+
+	/**
+	 * Creates a transient failure of the model.
+	 */
+	function unavailable() {
+		return Response.json({ error: { code: 503, message: "overloaded", status: "UNAVAILABLE" } }, { status: 503 });
+	}
+
+	/**
+	 * Creates a transport answering the given responses in order, then a generation once they run out.
+	 */
+	function transport(...responses: readonly Response[]) {
+
+		const queue = responses.values();
+
+		return vi.fn<typeof fetch>(async () => queue.next().value ?? generation());
+
+	}
+
+	/**
+	 * Lists the requests issued through a transport so far, with their payloads decoded.
+	 */
+	async function issued(dispatch: Mock<typeof fetch>) {
+		return Promise.all(dispatch.mock.calls.map(async ([input, init]) => {
+
+			const request = new Request(input, init);
+			const body = await request.text();
+
+			return {
+				path: new URL(request.url).pathname,
+				method: request.method,
+				body: body ? JSON.parse(body) : undefined
+			};
+
+		}));
+	}
+
+	/**
+	 * Creates a client issuing its requests through a transport, with transient failures not retried unless stated.
+	 */
+	function client(dispatch: typeof fetch, { labels, ...options }: GoogleGenAIOptions & {
+		readonly labels?: Lazy<Labels>
+	} = {}) {
+		return createGoogleAI({
+			apiKey: "test",
+			...options,
+			...(labels ? { labels } : {}),
+			httpOptions: { retryOptions: { attempts: 1 }, ...options.httpOptions, fetch: dispatch }
+		});
+	}
+
+	/**
+	 * Submits a content generation request through a new client.
+	 */
+	function submit(dispatch: typeof fetch, config?: sdk.GenerateContentConfig) {
+		return client(dispatch).models.generateContent({ model: "gemini-3-flash", contents: "query", config });
+	}
+
+	afterEach(() => {
+		limits.mockReset();
+	});
+
+
+	describe("retry", () => {
+
+		const quick = { initialDelay: 0.001, maxDelay: 0.001 };
+
+		it("retries a transient failure under the default SDK retry options unless others are stated", async () => {
+
+			const dispatch = transport(unavailable());
+
+			const response = await createGoogleAI({ apiKey: "test", httpOptions: { fetch: dispatch } }).models
+				.generateContent({ model: "gemini-3-flash", contents: "query" });
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+			expect(output(response)).toBe("prose");
+
+		});
+
+		it("disables retries if the caller states retry options as undefined", async () => {
+
+			const dispatch = transport(unavailable());
+
+			await expect(createGoogleAI({ apiKey: "test", httpOptions: { retryOptions: undefined, fetch: dispatch } })
+				.models.generateContent({ model: "gemini-3-flash", contents: "query" })
+			).rejects.toThrow(ApiError);
+
+			expect(dispatch).toHaveBeenCalledTimes(1);
+
+		});
+
+		it("applies the retry options stated by the caller in place of the defaults", async () => {
+
+			const dispatch = transport(unavailable(), unavailable(), unavailable());
+
+			await expect(client(dispatch, { httpOptions: { retryOptions: { attempts: 4, ...quick } } }).models
+				.generateContent({ model: "gemini-3-flash", contents: "query" })
+			).resolves.toBeDefined();
+
+			expect(dispatch).toHaveBeenCalledTimes(4);
+
+		});
+
+		it("retries a model request on a single layer", async () => {
+
+			const dispatch = transport(unavailable(), unavailable(), unavailable());
+
+			await expect(client(dispatch, { httpOptions: { retryOptions: { attempts: 2, ...quick } } }).models
+				.generateContent({ model: "gemini-3-flash", contents: "query" })
+			).rejects.toThrow(ApiError);
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+
+		});
+
+		it("leaves the transient failures of an interaction to the SDK retry policy", async () => {
+
+			const dispatch = transport(unavailable(), interaction());
+
+			const response = await client(dispatch).interactions.create({ model: "gemini-3-flash", input: "query" });
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe("completed");
+
+		});
+
+	});
+
+	describe("quota recovery", () => {
+
+		it.each<{
+			readonly label: string
+			readonly answer: () => Response
+			readonly issue: (ai: ReturnType<typeof client>) => Promise<unknown>
+		}>([
+			{
+				label: "streamed content generation",
+				answer: () => events({ candidates: [{ content: { role: "model", parts: [prose] } }] }),
+				issue: async ai => collect(await ai.models.generateContentStream({
+					model: "gemini-3-flash",
+					contents: "query"
+				}))
+			},
+			{
+				label: "embedding",
+				answer: () => Response.json({ embeddings: [{ values: [1, 2] }] }),
+				issue: ai => ai.models.embedContent({ model: "gemini-embedding-001", contents: "query" })
+			},
+			{
+				label: "token counting",
+				answer: () => Response.json({ totalTokens: 1 }),
+				issue: ai => ai.models.countTokens({ model: "gemini-3-flash", contents: "query" })
+			},
+			{
+				label: "interaction",
+				answer: () => interaction(),
+				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+			}
+		])("resumes a $label request rejected over the quota after the advertised delay", async ({ answer, issue }) => {
+
+			const dispatch = transport(exhausted("0s"), answer());
+
+			await issue(client(dispatch));
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+
+		});
+
+		it("resumes a request after an advertised fractional delay", async () => {
+
+			const dispatch = transport(exhausted("0.01s"));
+
+			const response = await submit(dispatch);
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+			expect(output(response)).toBe("prose");
+
+		});
+
+		it("paces a model at the request limit a rate rejection advertises", async () => {
+
+			await submit(transport(exhausted("0s", [{
+				quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+				quotaValue: "15"
+			}])));
+
+			expect(limits).toHaveBeenCalledWith("gemini-3-flash", 15);
+
+		});
+
+		it("paces the bare and prefixed ids of a model as one", async () => {
+
+			await client(transport(exhausted("0s", [{
+				quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+				quotaValue: "15"
+			}]))).models.generateContent({ model: "models/gemini-3-flash", contents: "query" });
+
+			expect(limits).toHaveBeenCalledWith("gemini-3-flash", 15);
+
+		});
+
+		it.each([
+			{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue: "20" },
+			{ quotaId: "GenerateContentInputTokensPerModelPerMinute-FreeTier", quotaValue: "250000" },
+			{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", quotaValue: "unlimited" }
+		])("ignores the limit of a $quotaId violation of $quotaValue", async violation => {
+
+			await submit(transport(exhausted("0s", [violation])));
+
+			expect(limits).not.toHaveBeenCalledWith(expect.anything());
+
+		});
+
+		it("hands a quota rejection advertising no delay over to the SDK", async () => {
+
+			const dispatch = transport(exhausted());
+
+			await expect(submit(dispatch)).rejects.toThrow(ApiError);
+
+			expect(dispatch).toHaveBeenCalledTimes(1);
+
+		});
+
+		it("passes requests naming no model through unpaced and unchanged", async () => {
+
+			const dispatch = transport(exhausted("0s"));
+
+			await expect(client(dispatch).files.list()).rejects.toThrow(Error);
+
+			expect(dispatch).toHaveBeenCalledTimes(1);
+
+		});
+
+	});
+
+	describe("function calling", () => {
+
+		it("resolves function calls through the callable tools", async () => {
+
+			const dispatch = transport(generation({ parts: [call] }));
+
+			const response = await submit(dispatch, { tools: [tool] });
+
+			expect((await issued(dispatch))[1]?.body.contents).toEqual([
+				{ role: "user", parts: [{ text: "query" }] },
+				{ role: "model", parts: [call] },
+				{ role: "user", parts: [result] }
+			]);
+
+			expect(output(response)).toBe("prose");
+
+		});
+
+		it("submits the response schema on every turn", async () => {
+
+			const dispatch = transport(generation({ parts: [call] }), generation({ parts: [{ text: `{ "label": "x" }` }] }));
+
+			const responseJsonSchema = { type: "object", properties: { label: { type: "string" } } };
+
+			const response = await submit(dispatch, {
+				tools: [tool],
+				responseMimeType: "application/json",
+				responseJsonSchema
+			});
+
+			expect((await issued(dispatch)).map(({ body }) => body.generationConfig.responseJsonSchema)).toEqual([
+				{ ...responseJsonSchema, propertyOrdering: ["label"] },
+				{ ...responseJsonSchema, propertyOrdering: ["label"] }
+			]);
+
+			expect(json(response)).toEqual({ label: "x" });
+
+		});
+
+		it("hands over the function calls of a request disabling automatic function calling", async () => {
+
+			const dispatch = transport(generation({ parts: [call] }));
+
+			const response = await submit(dispatch, { tools: [tool], automaticFunctionCalling: { disable: true } });
+
+			expect(dispatch).toHaveBeenCalledTimes(1);
+			expect(response.functionCalls).toEqual([call.functionCall]);
+
+		});
+
+		it("fails once the stated turn limit runs out with function calls still pending", async () => {
+
+			const dispatch = transport(...Array.from({ length: 3 }, () => generation({ parts: [call] })));
+
+			await expect(submit(dispatch, { tools: [tool], automaticFunctionCalling: { maximumRemoteCalls: 2 } }))
+				.rejects.toThrow(/2/);
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+
+		});
+
+		it("fails once the default turn limit of 10 runs out with function calls still pending", async () => {
+
+			const dispatch = transport(...Array.from({ length: 11 }, () => generation({ parts: [call] })));
+
+			await expect(submit(dispatch, { tools: [tool] })).rejects.toThrow(/10/);
+
+			expect(dispatch).toHaveBeenCalledTimes(10);
+
+		});
+
+		describe("streamed", () => {
+
+			/**
+			 * Creates the wire response to a streamed content generation request, carrying the given parts.
+			 */
+			function chunks(...parts: readonly Part[]) {
+				return events(...parts.map(part => ({ candidates: [{ content: { role: "model", parts: [part] } }] })));
+			}
+
+			/**
+			 * Collects the texts of a streamed content generation request submitted through a new client.
+			 */
+			async function stream(dispatch: typeof fetch, config?: sdk.GenerateContentConfig) {
+
+				const generation = await client(dispatch).models.generateContentStream({
+					model: "gemini-3-flash", contents: "query", config
+				});
+
+				return (await collect(generation)).map(chunk => chunk.text);
+
+			}
+
+			it("resolves function calls through the callable tools", async () => {
+
+				const dispatch = transport(chunks(call), chunks(prose));
+
+				expect(await stream(dispatch, { tools: [tool] })).toContain("prose");
+				expect(dispatch).toHaveBeenCalledTimes(2);
+
+			});
+
+			it("hands over the function calls of a request disabling automatic function calling", async () => {
+
+				const dispatch = transport(chunks(call));
+
+				await expect(stream(dispatch, { tools: [tool], automaticFunctionCalling: { disable: true } }))
+					.resolves.toHaveLength(1);
+
+			});
+
+		});
+
+	});
+
+	describe("property order", () => {
+
+		const unordered = { type: "object", properties: { name: { type: "string" }, credential: { type: "string" } } };
+		const ordered = { ...unordered, propertyOrdering: ["name", "credential"] };
+
+		/**
+		 * Submits a request carrying a response schema, returning the schema submitted on the wire.
+		 */
+		async function order(responseJsonSchema: unknown) {
+
+			const dispatch = transport();
+
+			await submit(dispatch, { responseMimeType: "application/json", responseJsonSchema });
+
+			return (await issued(dispatch)).map(({ body }) => body.generationConfig.responseJsonSchema);
+
+		}
+
+		it("states the declared order of the properties of an object", async () => {
+
+			expect(await order({ ...unordered, required: ["credential"] }))
+				.toEqual([{ ...ordered, required: ["credential"] }]);
+
+		});
+
+		it.each<{ readonly label: string, readonly wrap: (schema: unknown) => unknown }>([
+			{
+				label: "a property",
+				wrap: schema => ({ type: "object", properties: { item: schema }, propertyOrdering: ["item"] })
+			},
+			{ label: "array items", wrap: schema => ({ type: "array", items: schema }) },
+			{ label: "a tuple item", wrap: schema => ({ type: "array", prefixItems: [schema] }) },
+			{ label: "an anyOf option", wrap: schema => ({ anyOf: [schema, { type: "null" }] }) },
+			{ label: "a oneOf option", wrap: schema => ({ oneOf: [schema] }) },
+			{ label: "a definition", wrap: schema => ({ $defs: { item: schema }, $ref: "#/$defs/item" }) },
+			{ label: "additional properties", wrap: schema => ({ type: "object", additionalProperties: schema }) }
+		])("states the declared order of an object nested as $label", async ({ wrap }) => {
+
+			expect(await order(wrap(unordered))).toEqual([wrap(ordered)]);
+
+		});
+
+		it("keeps the order an object states, ordering the objects nested in it", async () => {
+
+			const schema = (nested: unknown) => ({
+				type: "object",
+				properties: { nested, label: { type: "string" } },
+				propertyOrdering: ["label", "nested"]
+			});
+
+			expect(await order(schema(unordered))).toEqual([schema(ordered)]);
+
+		});
+
+		it("tells properties named after schema keywords from the keywords themselves", async () => {
+
+			const properties = { properties: { type: "string" }, items: { type: "string" }, anyOf: { type: "string" } };
+
+			expect(await order({ type: "object", properties })).toEqual([{
+				type: "object",
+				properties,
+				propertyOrdering: ["properties", "items", "anyOf"]
+			}]);
+
+		});
+
+		it.each([
+			{ label: "a scalar", schema: { type: "string" } },
+			{ label: "an object without properties", schema: { type: "object" } },
+			{ label: "an object with no properties", schema: { type: "object", properties: {} } },
+			{ label: "a boolean schema", schema: true }
+		])("leaves $label as it stands", async ({ schema }) => {
+
+			expect(await order(schema)).toEqual([schema]);
+
+		});
+
+		it("leaves the schema of the caller unchanged", async () => {
+
+			const schema = structuredClone(unordered);
+
+			await order(schema);
+
+			expect(schema).toEqual(unordered);
+
+		});
+
+		it("states the declared order on streamed requests", async () => {
+
+			const dispatch = transport(events({ candidates: [{ content: { role: "model", parts: [prose] } }] }));
+
+			await collect(await client(dispatch).models.generateContentStream({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: { responseMimeType: "application/json", responseJsonSchema: unordered }
+			}));
+
+			expect((await issued(dispatch)).map(({ body }) => body.generationConfig.responseJsonSchema))
+				.toEqual([ordered]);
+
+		});
+
+	});
+
+	describe("labels", () => {
+
+		/**
+		 * Submits a content generation request through a new client, returning the labels submitted on the wire.
+		 */
+		async function label(options: GoogleGenAIOptions & { readonly labels?: Lazy<Labels> }, labels?: Labels) {
+
+			const dispatch = transport();
+
+			await client(dispatch, options).models.generateContent({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: labels ? { labels } : {}
+			});
+
+			return (await issued(dispatch)).map(({ body }) => body.labels);
+
+		}
+
+		it("attaches fixed labels to requests on Vertex AI", async () => {
+
+			expect(await label({ ...vertex, labels: { job: "load" } })).toEqual([{ job: "load" }]);
+
+		});
+
+		it("rewrites the client labels to the characters Vertex AI accepts", async () => {
+
+			expect(await label({
+				...vertex,
+				labels: {
+					"trace": "/events/coimbra-university",
+					"Team": "Università Coimbra",
+					"/2nd-job": "load",
+					"/": "load",
+					"run": "/2026-11-23/"
+				}
+			})).toEqual([{
+				"trace": "events-coimbra-university",
+				"team": "universita-coimbra",
+				"nd-job": "load",
+				"run": "2026-11-23"
+			}]);
+
+		});
+
+		it("clips the client labels to 63 characters", async () => {
+
+			expect(await label({ ...vertex, labels: { [`${"x".repeat(62)}/y`]: "y".repeat(100) } }))
+				.toEqual([{ ["x".repeat(62)]: "y".repeat(63) }]);
+
+		});
+
+		it("keeps the first 64 client labels", async () => {
+
+			const labels = Object.fromEntries(Array.from({ length: 70 }, (_, index) => [`k${index}`, "v"]));
+
+			expect((await label({ ...vertex, labels })).map(labels => Object.keys(labels ?? {}))).toEqual([
+				Array.from({ length: 64 }, (_, index) => `k${index}`)
+			]);
+
+		});
+
+		it("rewrites the labels of the request within the Vertex AI limits", async () => {
+
+			expect(await label(vertex, { Pipe: "/Events/Coimbra-University/", note: "n".repeat(100) })).toEqual([{
+				pipe: "events-coimbra-university",
+				note: "n".repeat(63)
+			}]);
+
+		});
+
+		it("keeps the labels of the request ahead of the client ones within the 64 label limit", async () => {
+
+			const labels = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`k${index}`, "v"]));
+			const extra = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`r${index}`, "v"]));
+
+			expect((await label({ ...vertex, labels }, extra)).map(labels => Object.keys(labels ?? {}))).toEqual([[
+				...Array.from({ length: 10 }, (_, index) => `r${index}`),
+				...Array.from({ length: 54 }, (_, index) => `k${index}`)
+			]]);
+
+		});
+
+		it("lets the labels of the request win on shared keys", async () => {
+
+			expect(await label({ ...vertex, labels: { job: "load", team: "data" } }, { job: "probe" }))
+				.toEqual([{ job: "probe", team: "data" }]);
+
+		});
+
+		it("computes labels on each request", async () => {
+
+			const dispatch = transport();
+
+			const labels = vi.fn<() => Labels>()
+				.mockReturnValueOnce({ job: "one" })
+				.mockReturnValueOnce({ job: "two" });
+
+			const ai = client(dispatch, { ...vertex, labels });
+
+			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query" });
+			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query" });
+
+			expect((await issued(dispatch)).map(({ body }) => body.labels)).toEqual([{ job: "one" }, { job: "two" }]);
+
+		});
+
+		it("leaves client labels out of requests to the Gemini Developer API", async () => {
+
+			expect(await label({ labels: { job: "load" } })).toEqual([undefined]);
+
+		});
+
+		it.each<{
+			readonly label: string
+			readonly answer: () => Response
+			readonly issue: (ai: ReturnType<typeof client>) => Promise<unknown>
+		}>([
+			{
+				label: "every function calling turn",
+				answer: () => generation({ parts: [call] }),
+				issue: ai => ai.models.generateContent({ model: "gemini-3-flash", contents: "query", config: { tools: [tool] } })
+			},
+			{
+				label: "streamed content generation",
+				answer: () => events({ candidates: [{ content: { role: "model", parts: [prose] } }] }),
+				issue: async ai => collect(await ai.models.generateContentStream({
+					model: "gemini-3-flash",
+					contents: "query"
+				}))
+			},
+			{
+				label: "image generation",
+				answer: () => Response.json({ predictions: [] }),
+				issue: ai => ai.models.generateImages({ model: "imagen-4.0-generate-001", prompt: "query" })
+			},
+			{
+				label: "video generation",
+				answer: () => Response.json({ name: "operations/test" }),
+				issue: ai => ai.models.generateVideos({ model: "veo-3.0-generate-001", source: { prompt: "query" } })
+			},
+			{
+				label: "interaction creation",
+				answer: () => interaction(),
+				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+			}
+		])("attaches labels to $label on Vertex AI", async ({ answer, issue }) => {
+
+			const dispatch = transport(answer());
+
+			await issue(client(dispatch, { ...vertex, labels: { job: "load" } }));
+
+			expect((await issued(dispatch)).map(({ body }) => body?.labels)).toEqual(
+				(await issued(dispatch)).map(() => ({ job: "load" }))
+			);
+
+		});
+
+		it("leaves embedding requests unlabelled", async () => {
+
+			const dispatch = transport(Response.json({ predictions: [{ embeddings: { values: [1, 2] } }] }));
+
+			await client(dispatch, { ...vertex, labels: { job: "load" } }).models.embedContent({
+				model: "gemini-embedding-001",
+				contents: "query"
+			});
+
+			expect((await issued(dispatch)).map(({ body }) => body.labels)).toEqual([undefined]);
+
+		});
+
+	});
+
+	describe("usage log", () => {
+
+		const sink = vi.fn<Sink>();
+
+		beforeEach(() => {
+			configureSync({
+				reset: true,
+				sinks: { sink },
+				loggers: [
+					{ category: ["/"], lowestLevel: "info", sinks: ["sink"] },
+					{ category: ["logtape", "meta"], lowestLevel: "warning", sinks: [] }
+				]
+			});
+		});
+
+		afterEach(() => {
+			resetSync();
+			sink.mockReset();
+		});
+
+		/**
+		 * Lists the usage logged so far, one entry per request.
+		 */
+		function usages() {
+			return sink.mock.calls.map(([{ properties }]) => properties).filter(properties => "input" in properties);
+		}
+
+		const spent = { total_input_tokens: 10, total_tool_use_tokens: 1, total_output_tokens: 2, total_thought_tokens: 3 };
+
+		it("logs the model, labels and token usage of a request, labels included on the Gemini Developer API", async () => {
+
+			await client(transport(generation({
+				usage: { promptTokenCount: 10, toolUsePromptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 3 }
+			})), { labels: { job: "load" } }).models.generateContent({ model: "gemini-3-flash", contents: "query" });
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("logs the labels merged with those of the request, as supplied", async () => {
+
+			await client(transport(generation({ usage: { promptTokenCount: 1 } })), {
+				...vertex,
+				labels: { job: "load", trace: "/events/coimbra-university" }
+			}).models.generateContent({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: { labels: { job: "probe" } }
+			});
+
+			expect(usages()).toEqual([expect.objectContaining({
+				labels: { job: "probe", trace: "/events/coimbra-university" }
+			})]);
+
+		});
+
+		it("logs every function calling turn on its own", async () => {
+
+			await submit(transport(
+				generation({ parts: [call], usage: { promptTokenCount: 10, candidatesTokenCount: 1 } }),
+				generation({ usage: { promptTokenCount: 20, candidatesTokenCount: 2 } })
+			), { tools: [tool] });
+
+			expect(usages()).toEqual([
+				expect.objectContaining({ input: 10, output: 1 }),
+				expect.objectContaining({ input: 20, output: 2 })
+			]);
+
+		});
+
+		it("logs a streamed generation once it completes", async () => {
+
+			const chunks = await client(transport(events(
+				{ candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }], usageMetadata: { promptTokenCount: 10 } },
+				{
+					candidates: [{ content: { role: "model", parts: [{ text: "se" }] } }],
+					usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 }
+				}
+			))).models.generateContentStream({ model: "gemini-3-flash", contents: "query" });
+
+			expect((await collect(chunks)).map(output)).toEqual(["pro", "se"]);
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: {}, input: 10, output: 2, reasoning: 0 }]);
+
+		});
+
+		it("logs an interaction completed at creation", async () => {
+
+			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
+				.interactions.create({ model: "gemini-3-flash", input: "query" });
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("logs a streamed interaction once it completes", async () => {
+
+			const stream = await client(transport(events(
+				{ event_type: "interaction.created", interaction: { id: "interaction", status: "in_progress" } },
+				{ event_type: "interaction.completed", interaction: { id: "interaction", status: "completed", usage: spent } }
+			))).interactions.create({ model: "gemini-3-flash", input: "query", stream: true });
+
+			await collect(stream);
+
+			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", input: 11, output: 5 })]);
+
+		});
+
+		it("logs a background interaction once a poll first shows it completed, under its creation labels", async () => {
+
+			const labels = vi.fn<() => Labels>()
+				.mockReturnValueOnce({ job: "one" })
+				.mockReturnValue({ job: "two" });
+
+			const ai = client(transport(
+				interaction({ status: "in_progress" }),
+				interaction({ status: "in_progress" }),
+				interaction({ usage: spent }),
+				interaction({ usage: spent })
+			), { labels });
+
+			await ai.interactions.create({ model: "gemini-3-flash", input: "query", background: true });
+
+			expect(usages()).toEqual([]);
+
+			await ai.interactions.get("interaction");
+			await ai.interactions.get("interaction");
+			await ai.interactions.get("interaction");
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("never logs again an interaction completed at creation", async () => {
+
+			const ai = client(transport(interaction({ usage: spent }), interaction({ usage: spent })));
+
+			await ai.interactions.create({ model: "gemini-3-flash", input: "query" });
+			await ai.interactions.get("interaction");
+
+			expect(usages()).toHaveLength(1);
+
+		});
+
+		it("logs a completed interaction the client did not create under the client labels", async () => {
+
+			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
+				.interactions.get("interaction");
+
+			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", labels: { job: "load" } })]);
+
+		});
+
+	});
+
+});
+
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+describe("text", () => {
+
+	it("joins the output text of the parts generated for the caller", async () => {
+
+		expect(output(generated({
+			parts: [
+				{ text: " one " },
+				{ text: "skipped", thought: true },
+				{ functionCall: { name: "lookup", args: {} } },
+				{ text: "two" }
+			]
+		}))).toBe("one \n\ntwo");
+
+	});
+
+	it("fails on a generation carrying no output text, naming the reason it was withheld", async () => {
+
+		expect(() => output(generated({ finishReason: FinishReason.RECITATION }))).toThrow(/RECITATION/);
+
+	});
+
+	it("fails on a response carrying no candidate", async () => {
+
+		expect(() => output(Object.assign(new GenerateContentResponse(), { candidates: [] }))).toThrow(Error);
+
+	});
+
+});
+
+describe("json", () => {
+
+	it("parses the output text as a JSON payload", async () => {
+
+		expect(json(generated({ parts: [{ text: `{ "label": "x" }` }] }))).toEqual({ label: "x" });
+
+	});
+
+	it("fails on a generation carrying no output text as empty rather than malformed", async () => {
+
+		expect(() => json(generated({ finishReason: FinishReason.RECITATION }))).toThrow(/RECITATION/);
+
+	});
+
+	it("fails on output text that is not well-formed JSON", async () => {
+
+		expect(() => json(generated({ parts: [{ text: `{ "label": ` }] }))).toThrow(Error);
+
+	});
+
+});
+
+describe("embedding", () => {
+
+	it("extracts the embedding of the first content", async () => {
+
+		expect(embedding(Object.assign(new EmbedContentResponse(), {
+			embeddings: [{ values: [1, 2] }, { values: [3, 4] }]
+		}))).toEqual([1, 2]);
+
+	});
+
+	it("extracts an empty embedding from a response carrying none", async () => {
+
+		expect(embedding(new EmbedContentResponse())).toEqual([]);
+
+	});
+
+});
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+describe("@google/genai", () => {
+
+	it("re-exports the whole SDK surface", async () => {
+
+		expect(connectors).toMatchObject(sdk);
+
+	});
+
+});

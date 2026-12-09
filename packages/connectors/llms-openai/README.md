@@ -38,6 +38,18 @@ npm install @grafctory/llms-openai  # this package
 > TypeScript consumers must use `"moduleResolution": "nodenext"/"node16"/"bundler"` in `tsconfig.json`.
 > The legacy `"node"` resolver is not supported.
 
+# Fixes
+
+Beyond the [guarantees] shared by all connectors, the client fixes these defects of the OpenAI API and its SDK:
+
+- **Rate quotas**: rejections over the quota resume, which the SDK never does, unless the account has no quota left
+- **Quota limits**: a model is held to the request limit the API states in the headers of each of its responses
+- **Streamed usage**: streamed chat completions request usage, withholding the chunk the caller never asked for
+- **Strict schemas**: `json` drops members a strict schema states as `null`, matching the shape the schema came from
+- **Labels**: labels are attached as `metadata` to responses and stored chat completions, the only requests keeping it
+
+[guarantees]: https://github.com/grafctory/llms#guarantees
+
 # Usage
 
 See the [API reference](https://grafctory.github.io/llms/modules/_grafctory_llms-openai.html).

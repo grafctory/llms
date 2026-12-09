@@ -12,7 +12,8 @@
 # Overview
 
 `@grafctory/llms` is a standalone, general-purpose monorepo collecting the AI task framework core and its provider
-packages, each sitting directly under `packages/` (for example `packages/llms/`).
+packages, laid out as in `@grafctory/keep`: components under `packages/components/`, provider connectors under
+`packages/connectors/`.
 
 Jobs run under the `@grafctory/gear` executor: this repository contributes model services and tasks, **NEVER** an
 execution runtime of its own. Reach for `executor`, `bind` and `service` from `@grafctory/gear` rather than
@@ -42,8 +43,10 @@ reimplementing them, and keep the service contracts compatible with the ones `@g
 
 # Package Layout
 
-The root `package.json` `workspaces` glob (`packages/*`) covers the framework packages, each in its own directory
-immediately under `packages/` (for example `packages/llms`).
+The root `package.json` `workspaces` glob (`packages/*/*`) covers the framework packages, each in its own directory
+under its layer. `packages/components/` holds `llms`, the consumer API, `llms-kit`, the support connectors are built
+with, and `llms-suite`, the conformance suite every connector runs. `packages/connectors/` holds one connector
+package per provider, such as `packages/connectors/llms-google`, each running that suite against its own client.
 
 Provider packages are self-contained leaves named after the vendor, not the cloud platform or the model family:
 `llms-google`, not `llms-gcp` or `llms-gemini`. Each pulls in the core package transitively and only the SDK its own

@@ -1,0 +1,65 @@
+{
+  "name": "@grafctory/llms-openai",
+  "version": "0.10.0",
+  "description": "OpenAI model connectors for @grafctory/llms.",
+  "keywords": [
+    "typescript",
+    "pipeline",
+    "ai",
+    "llm",
+    "openai",
+    "gpt"
+  ],
+  "homepage": "https://grafctory.github.io/llms/",
+  "bugs": {
+    "url": "https://github.com/grafctory/llms/issues",
+    "email": "info@grafctory.dev"
+  },
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Metreeca",
+    "email": "info@metreeca.com",
+    "url": "https://www.metreeca.com/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/grafctory/llms.git",
+    "directory": "packages/connectors/llms-openai"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@grafctory/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "clean": "ush rm dist docs node_modules",
+    "build": "ush rm dist && tsc -p tsconfig.build.json",
+    "check": "npx vitest --typecheck run"
+  },
+  "dependencies": {
+    "@grafctory/core": "^0.15.0",
+    "@grafctory/http": "^0.9.0",
+    "@grafctory/llms": "^0.10.0",
+    "@grafctory/llms-kit": "^0.10.0",
+    "@grafctory/tape": "^0.14.0",
+    "openai": "~7.25.0"
+  },
+  "devDependencies": {
+    "@grafctory/llms-suite": "^0.10.0",
+    "@types/node": "^25.9.3",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "peerDependencies": null
+}

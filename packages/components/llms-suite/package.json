@@ -1,14 +1,12 @@
 {
-  "name": "@grafctory/llms-openai",
+  "name": "@grafctory/llms-suite",
   "version": "0.10.0",
-  "description": "OpenAI model connectors for @grafctory/llms.",
+  "description": "Connector conformance test suite for @grafctory/llms.",
   "keywords": [
     "typescript",
     "pipeline",
     "ai",
-    "llm",
-    "openai",
-    "gpt"
+    "llm"
   ],
   "homepage": "https://grafctory.github.io/llms/",
   "bugs": {
@@ -24,7 +22,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/grafctory/llms.git",
-    "directory": "packages/llms-openai"
+    "directory": "packages/components/llms-suite"
   },
   "type": "module",
   "sideEffects": false,
@@ -49,15 +47,15 @@
   },
   "dependencies": {
     "@grafctory/core": "^0.15.0",
-    "@grafctory/http": "^0.9.0",
     "@grafctory/llms": "^0.10.0",
-    "@grafctory/tape": "^0.14.0",
-    "openai": "~7.25.0"
+    "@grafctory/tape": "^0.14.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   },
-  "peerDependencies": null
+  "peerDependencies": {
+    "vitest": ">=4.0.0"
+  }
 }

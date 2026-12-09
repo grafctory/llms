@@ -1,0 +1,67 @@
+{
+  "name": "@grafctory/llms-kit",
+  "version": "0.10.0",
+  "description": "Shared support for @grafctory/llms model connectors.",
+  "keywords": [
+    "typescript",
+    "pipeline",
+    "ai",
+    "llm"
+  ],
+  "homepage": "https://grafctory.github.io/llms/",
+  "bugs": {
+    "url": "https://github.com/grafctory/llms/issues",
+    "email": "info@grafctory.dev"
+  },
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Metreeca",
+    "email": "info@metreeca.com",
+    "url": "https://www.metreeca.com/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/grafctory/llms.git",
+    "directory": "packages/components/llms-kit"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./quotas": {
+      "@grafctory/source": "./src/quotas.ts",
+      "default": "./dist/quotas.js"
+    },
+    "./usage": {
+      "@grafctory/source": "./src/usage.ts",
+      "default": "./dist/usage.js"
+    },
+    "./tracking": {
+      "@grafctory/source": "./src/tracking.ts",
+      "default": "./dist/tracking.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "clean": "ush rm dist docs node_modules",
+    "build": "ush rm dist && tsc -p tsconfig.build.json",
+    "check": "npx vitest --typecheck run"
+  },
+  "dependencies": {
+    "@grafctory/core": "^0.15.0",
+    "@grafctory/llms": "^0.10.0",
+    "@grafctory/tape": "^0.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.3",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "peerDependencies": null
+}

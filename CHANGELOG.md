@@ -10,6 +10,33 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.10.0](https://github.com/grafctory/llms/compare/v0.9.0...HEAD)
 
+### Added
+
+- `@grafctory/llms-kit`, the shared support connectors are built with: rate quota recovery, response tracking and
+  usage logging ([#13](https://github.com/grafctory/llms/issues/13))
+- `@grafctory/llms-suite`, a conformance suite connector packages run to hold their client to the guarantees shared
+  by every connector, without reaching a model ([#13](https://github.com/grafctory/llms/issues/13))
+- `@grafctory/llms/labels`, holding the `Labels` and `Usage` types and the cost attribution log contract
+
+### Changed
+
+- **Breaking**: `@grafctory/llms/quotas` and `@grafctory/llms/tracking` move to `@grafctory/llms-kit`, and
+  `@grafctory/llms/usage` splits into `@grafctory/llms/labels` and `@grafctory/llms-kit/usage`; connectors import
+  from the new modules
+- **Breaking**: `createGoogleAI` clients hold `interactions` requests to the same guarantees as `models` ones: pacing,
+  quota recovery, labels and usage logging ([#13](https://github.com/grafctory/llms/issues/13)); function calling
+  runs on the SDK loop, so the turn limit defaults to the SDK 10 rather than unlimited, the `usageMetadata` of a
+  response states the usage of its last turn alone, and a function call with no callable tool declared is returned
+  rather than thrown
+- `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
+
+### Fixed
+
+- `createOpenAI` `chat.completions.runTools` runs exhausting `maxChatCompletions` with tool calls still pending fail
+  rather than ending silently with no final content, unless a single function is forced
+- `createGoogleAI` streamed function calling stops at `maximumRemoteCalls` and fails, rather than issuing one request
+  beyond the limit and ending with function calls unresolved
+
 ## [0.9.0](https://github.com/grafctory/llms/compare/v0.8.0...v0.9.0) - 2026-12-04
 
 ### Changed

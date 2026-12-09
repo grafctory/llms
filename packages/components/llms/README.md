@@ -9,11 +9,11 @@
 
 AI tasks and shared services for [@grafctory/llms].
 
-Provides the building blocks shared by AI jobs and the model connectors serving them, from embedding vectors that work
-with any model provider to model calls kept within rate quotas and traced to the source of their cost.
+Provides the building blocks AI jobs share with the model connectors serving them, from embedding vectors that work
+with any model provider to the labels that trace each model request to the source of its cost.
 
-Jobs using them are set up and run under the [@grafctory/gear] job executor. This
-package contributes building blocks for those jobs, not an execution runtime of its own.
+Jobs using them are set up and run under the [@grafctory/gear] job executor. This package contributes building blocks
+for those jobs, and leaves running them to the executor rather than providing an execution runtime of its own.
 
 [@grafctory/llms]: https://github.com/grafctory/llms
 [@grafctory/gear]: https://github.com/grafctory/gear
@@ -36,17 +36,14 @@ npm install @grafctory/llms  # this package
 
 # Usage
 
-| Module                            | Description         |
-|-----------------------------------|---------------------|
-| [@grafctory/llms/vectors][vectors] | Embedding vectors   |
-| [@grafctory/llms/quotas][quotas]   | Model rate quotas   |
-| [@grafctory/llms/usage][usage]     | Model usage tracing |
+| Module                             | Description            |
+|------------------------------------|------------------------|
+| [@grafctory/llms/vectors][vectors] | Embedding vectors      |
+| [@grafctory/llms/labels][labels]   | Model cost attribution |
 
 [vectors]: https://grafctory.github.io/llms/modules/_grafctory_llms.vectors.html
 
-[quotas]: https://grafctory.github.io/llms/modules/_grafctory_llms.quotas.html
-
-[usage]: https://grafctory.github.io/llms/modules/_grafctory_llms.usage.html
+[labels]: https://grafctory.github.io/llms/modules/_grafctory_llms.labels.html
 
 # Support
 

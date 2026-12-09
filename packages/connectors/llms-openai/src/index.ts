@@ -26,18 +26,38 @@
  *
  * @module index
  *
- * @see {@link https://platform.openai.com/docs OpenAI API documentation}
- * @see {@link https://platform.openai.com/docs/api-reference OpenAI API reference}
- * @see {@link https://github.com/openai/openai-node OpenAI Node API Library}
+ * @see [OpenAI API documentation][openai]
+ * @see [OpenAI API reference][api-reference]
+ * @see [OpenAI Node API Library][openai-node]
+ *
+ * [openai]: https://platform.openai.com/docs
+ *
+ * [api-reference]: https://platform.openai.com/docs/api-reference
+ *
+ * [openai-node]: https://github.com/openai/openai-node
  */
 
-import { charge, type Labels } from "@grafctory/llms/usage";
-import { createQuota } from "@grafctory/llms/quotas";
-import type { Vector } from "@grafctory/llms/vectors";
-import { eager, error, isObject, isString, type Lazy, memo, type Optional, type Value } from "@grafctory/core";
+import {
+	eager,
+	error,
+	isArray,
+	isObject,
+	isString,
+	type Lazy,
+	memo,
+	type Optional,
+	safe,
+	type Value
+} from "@grafctory/core";
 import { TooManyRequests } from "@grafctory/http";
+import { createQuota, Limited } from "@grafctory/llms-kit/quotas";
+import { charged, track } from "@grafctory/llms-kit/tracking";
+import { stated } from "@grafctory/llms-kit/usage";
+import type { Labels, Usage } from "@grafctory/llms/labels";
+import type { Vector } from "@grafctory/llms/vectors";
 import { report } from "@grafctory/tape";
 import { type ClientOptions, OpenAI } from "openai";
+import type { RunnerOptions } from "openai/lib/AbstractChatCompletionRunner";
 
 export * from "openai";
 export { default } from "openai";
@@ -48,41 +68,16 @@ export { default } from "openai";
 /**
  * The error code the API reports when the account has no quota left to spend.
  *
- * @see {@link https://platform.openai.com/docs/guides/error-codes API error codes}
+ * @see [API error codes][error-codes]
+ *
+ * [error-codes]: https://platform.openai.com/docs/guides/error-codes
  */
 const Exhausted = "insufficient_quota";
 
-
-
-////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
 /**
- * A rate-limited request awaiting a further attempt.
- *
- * Never escapes the request it was raised for: it is raised only where the throttle is known to recover from it, and
- * consumed by the recovery that resumes the request.
+ * The turn limit the SDK tool runner applies to a run stating none.
  */
-class Limited extends Error {
-
-	/**
-	 * The delay the request is to be resumed after, in ms, or 0 to leave the pace to the throttle.
-	 */
-	readonly delay: number;
-
-	/**
-	 * Creates a rate-limited request marker.
-	 *
-	 * @param delay The delay the request is to be resumed after, in ms, or 0 to leave the pace to the throttle
-	 */
-	constructor(delay: number) {
-
-		super(`exceeded rate quota with delay <${delay}> ms`);
-
-		this.delay = delay;
-
-	}
-
-}
+const MaximumChatCompletions = 10;
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -104,8 +99,7 @@ class Limited extends Error {
  * @returns A client sharing throttling and logging among all requests naming the same model. Models are told apart
  *          by their exact id, so variant spellings of a model are paced independently
  *
- * @throws {@link !Error Error} If `options` supplies no credentials and none is published by the environment, as
- * signalled by the SDK through an `OpenAIError`
+ * @throws {@link !Error Error} An `OpenAIError` if neither `options` nor the environment supplies credentials
  *
  * @remarks
  *
@@ -122,6 +116,11 @@ class Limited extends Error {
  *
  * Retrying is left to the SDK for everything but the rate quota, so `maxRetries` still governs recovery from network
  * failures and server errors exactly as it does on a client created directly through the SDK constructor.
+ *
+ * The SDK tool runner of `chat.completions.runTools` resolves tool calls over up to `maxChatCompletions` turns, or the
+ * SDK default of 10. A run fails with an {@link !Error Error} if the turn limit runs out while the model still requests
+ * tool calls, so a generation cut short is never returned as complete. A run forcing a single function call through
+ * `tool_choice` still ends after that call, as the SDK intends, and a caller's `afterCompletion` keeps running.
  *
  * Every response to a request naming a model, streamed or not, is logged with its model, labels and token usage, one
  * entry per request, so a cost spike can be traced to the job causing it from the log alone: OpenAI billing is split
@@ -140,8 +139,12 @@ class Limited extends Error {
  * > A client authenticated with X.509 workload identity credentials is served by the SDK transport alone: its requests
  * > are neither paced nor logged, and carry no labels beyond the `metadata` each request states for itself.
  *
- * @see {@link https://platform.openai.com/docs/guides/rate-limits Rate limits}
- * @see {@link https://platform.openai.com/docs/guides/error-codes API error codes}
+ * @see [Rate limits][rate-limits]
+ * @see [API error codes][error-codes]
+ *
+ * [rate-limits]: https://platform.openai.com/docs/guides/rate-limits
+ *
+ * [error-codes]: https://platform.openai.com/docs/guides/error-codes
  */
 export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
@@ -163,7 +166,18 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	const quotas = memo(createQuota);
 
 
-	return new OpenAI({ ...options, fetch: submit });
+	const client = new OpenAI({ ...options, fetch: submit });
+	const { completions } = client.chat;
+	const runTools = completions.runTools.bind(completions);
+
+	// ;(cast) a single wrapper cannot implement the overloads of runTools, which it forwards unchanged
+
+	completions.runTools = ((body: Parameters<typeof runTools>[0], options?: RunnerOptions) => runTools(body, {
+		...options,
+		afterCompletion: bounded(body, options)
+	})) as typeof completions.runTools;
+
+	return client;
 
 
 	/**
@@ -192,7 +206,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 			const quota = quotas(model);
 
-			return track(model, tags, withhold, await quota.submit(async () => {
+			const response = await quota.submit(async (): Promise<Response> => {
 
 				const response = await dispatch(input, request);
 
@@ -202,7 +216,9 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 				return delay === undefined ? response : error(new Limited(delay));
 
-			}, error => error instanceof Limited ? error.delay : undefined));
+			});
+
+			return await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
 
 		}
 
@@ -230,7 +246,8 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	} {
 
 		const path = new URL(input instanceof Request ? input.url : input).pathname;
-		const payload = isString(init?.body) ? decode(init.body) : undefined;
+		const text = init?.body;
+		const payload = isString(text) ? safe(() => JSON.parse(text)) : undefined;
 		const chat = path.endsWith("/chat/completions");
 		const client = eager(labels);
 
@@ -240,7 +257,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 		} else {
 
-			const metadata = strings(payload["metadata"]);
+			const metadata = stated(payload["metadata"]);
 
 			// request metadata leads, so that the API entry limit drops client labels first, and wins on shared keys
 
@@ -270,75 +287,14 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	}
 
 	/**
-	 * Logs the usage of a response.
-	 *
-	 * @param model The model the request was submitted to
-	 * @param tags The labels the request was submitted with
-	 * @param withhold Whether the chunk carrying usage is to be withheld from a streamed response
-	 * @param response The response to the request
-	 *
-	 * @returns A response equivalent to `response`, relaying a streamed body chunk by chunk as it arrives
-	 */
-	async function track(model: string, tags: Labels, withhold: boolean, response: Response): Promise<Response> {
-
-		const type = response.headers.get("content-type") ?? "";
-
-		if ( !response.ok || response.body === null ) {
-
-			return response;
-
-		} else if ( type.includes("text/event-stream") ) {
-
-			return new Response(response.body
-				.pipeThrough(new TextDecoderStream())
-				.pipeThrough(relay(withhold, usage => record(model, tags, usage)))
-				.pipeThrough(new TextEncoderStream()), {
-				status: response.status,
-				statusText: response.statusText,
-				headers: response.headers
-			});
-
-		} else if ( type.includes("application/json") ) {
-
-			record(model, tags, decode(await response.clone().text()));
-
-			return response;
-
-		} else {
-
-			return response;
-
-		}
-
-	}
-
-	/**
-	 * Logs the usage of a request.
-	 *
-	 * @param model The model the request was submitted to
-	 * @param tags The labels the request was submitted with
-	 * @param payload The response payload stating the usage of the request; nothing is logged if it states none
-	 */
-	function record(model: string, tags: Labels, payload: unknown) {
-
-		const usage = consumed(payload);
-
-		if ( usage !== undefined ) {
-			charge(model, tags, usage);
-		}
-
-	}
-
-	/**
 	 * States the delay a request rejected over the rate quota is to be resumed after.
 	 *
 	 * @param response The response to recover from
 	 *
-	 * @returns The delay the request is to be resumed after, in ms, as advertised by the API, or 0 if it advertises
-	 *          none, if `response` reports the rate quota exceeded; undefined if it reports anything else or an
-	 *          account with no quota left to spend, leaving `response` to the SDK
+	 * @returns The delay in ms the API advertises for resuming a rejection over the rate quota, or 0 if it advertises
+	 *          none; undefined for any other response, an exhausted account included, which is left to the SDK
 	 */
-	async function limited(response: Response): Promise<undefined | number> {
+	async function limited(response: Response): Promise<Optional<number>> {
 
 		if ( response.status !== TooManyRequests || await exhausted(response) ) {
 
@@ -364,8 +320,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
  *
  * @returns The trimmed output text of the first choice of `completion`
  *
- * @throws {@link !Error Error} If `completion` carries no choice, if the model refused to generate, or if it stopped
- * before producing complete output text
+ * @throws {@link !Error Error} If `completion` has no choice, or the model refused or stopped before finishing its text
  */
 export function text(completion: OpenAI.ChatCompletion): string {
 
@@ -398,8 +353,8 @@ export function text(completion: OpenAI.ChatCompletion): string {
  * further validation: callers needing guarantees on its shape must validate it themselves.
  *
  * A strict response format states an absent member as `null` instead of leaving it out. Object members stated as
- * `null` are therefore dropped, so that a payload generated under a strict schema conforms to the shape the schema was
- * converted from. `null` array items are kept.
+ * `null` are therefore dropped, while `null` array items are kept. A payload generated under a strict schema thus
+ * conforms to the shape the schema was converted from, as long as that shape has no member which may be `null` itself.
  *
  * @typeParam T The expected shape of the JSON payload
  *
@@ -407,20 +362,19 @@ export function text(completion: OpenAI.ChatCompletion): string {
  *
  * @returns The JSON payload parsed from the output text of `completion`
  *
- * @throws {@link !Error Error} If `completion` carries no output text (see {@link text}) or its text is not
- * well-formed JSON
+ * @throws {@link !Error Error} If `completion` carries no output text (see {@link text}) or malformed JSON
  */
 export function json<T extends Value = Value>(completion: OpenAI.ChatCompletion): T {
 
 	try {
 
 		return JSON.parse(text(completion), function (this: unknown, _key, value) {
-			return value === null && !Array.isArray(this) ? undefined : value; // drop null members, keeping array items
+			return value === null && !isArray(this) ? undefined : value; // drop null members, keeping array items
 		});
 
 	} catch ( e ) {
 
-		throw new Error(`malformed model response: ${report(e)}`);
+		throw new Error(`malformed model response <${report(e)}>`);
 
 	}
 
@@ -443,23 +397,55 @@ export function embedding(response: OpenAI.CreateEmbeddingResponse): Vector {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * Fails a tool runner run whose turn limit ran out with tool calls still pending.
+ *
+ * @param body The parameters of the run
+ * @param options The runner options of the run
+ *
+ * @returns A completion callback running the `afterCompletion` callback of `options`, if any, then failing the run
+ *          if the completion of its last turn still requests tool calls; a run forcing a single function call through
+ *          `tool_choice` is never failed, as the SDK ends it after that call by design
+ */
+function bounded(
+	{ messages, tool_choice }: Parameters<OpenAI["chat"]["completions"]["runTools"]>[0],
+	{ afterCompletion, maxChatCompletions = MaximumChatCompletions }: RunnerOptions = {}
+): NonNullable<RunnerOptions["afterCompletion"]> {
+
+	const forced = isObject(tool_choice) && tool_choice.type === "function";
+	const initial = messages.filter(({ role }) => role === "assistant").length;
+
+	return async (completion, runner) => {
+
+		await afterCompletion?.(completion, runner);
+
+		const turns = runner.messages.filter(({ role }) => role === "assistant").length - initial;
+		const pending = (completion.choices[0]?.message.tool_calls?.length ?? 0) > 0;
+
+		return !forced && pending && turns >= maxChatCompletions
+			? error(`exhausted turn limit <${maxChatCompletions}> with pending tool calls`)
+			: undefined;
+
+	};
+
+}
+
+/**
  * States the model a request is addressed to.
  *
- * Only requests whose payload may be dispatched again name a model, so that a request resumed under the rate quota is
- * never one whose payload was consumed by the attempt that was rejected.
+ * Only a request whose payload can be dispatched again is taken to name a model. A request resumed under the rate
+ * quota thus never resends a payload that the rejected attempt already consumed, such as a streamed upload.
  *
  * @param init The request to inspect
  *
- * @returns The model named by the payload of `init`, or undefined if it names none or carries a payload that cannot
- *          be dispatched again
+ * @returns The model the payload of `init` names, or undefined if it names none or cannot be dispatched again
  */
-function target(init?: RequestInit): undefined | string {
+function target(init?: RequestInit): Optional<string> {
 
 	const body = init?.body;
 
 	if ( isString(body) ) {
 
-		const payload = decode(body);
+		const payload = safe(() => JSON.parse(body));
 
 		return isObject(payload) && isString(payload["model"]) ? payload["model"] : undefined;
 
@@ -486,7 +472,8 @@ function target(init?: RequestInit): undefined | string {
  */
 async function exhausted(response: Response): Promise<boolean> {
 
-	const payload = decode(await response.clone().text().catch(() => ""));
+	const text = await response.clone().text().catch(() => "");
+	const payload = safe(() => JSON.parse(text));
 
 	return isObject(payload)
 		&& isObject(payload["error"])
@@ -501,7 +488,9 @@ async function exhausted(response: Response): Promise<boolean> {
  *
  * @returns The requests per minute advertised by `headers`, or undefined if they advertise no usable limit
  *
- * @see {@link https://platform.openai.com/docs/guides/rate-limits#rate-limits-in-headers Rate limits in headers}
+ * @see [Rate limits in headers][rate-limit-headers]
+ *
+ * [rate-limit-headers]: https://platform.openai.com/docs/guides/rate-limits#rate-limits-in-headers
  */
 function advertised(headers: Headers): Optional<number> {
 
@@ -518,7 +507,9 @@ function advertised(headers: Headers): Optional<number> {
  *
  * @returns The delay advertised by `headers`, in ms, or 0 if they advertise none, leaving the pace to the throttle
  *
- * @see {@link https://platform.openai.com/docs/guides/rate-limits Rate limits}
+ * @see [Rate limits][rate-limits]
+ *
+ * [rate-limits]: https://platform.openai.com/docs/guides/rate-limits
  */
 function delay(headers: Headers): number {
 
@@ -542,79 +533,6 @@ function delay(headers: Headers): number {
 }
 
 /**
- * Relays a server-sent event stream, tracking the usage it states.
- *
- * @param withhold Whether the chunk carrying usage is to be withheld, as requested on behalf of the client
- * @param done The callback receiving the last payload stating usage, if any, once the stream ends; usage is stated
- *             by the closing event alone, so a stream cancelled before it has none to log
- *
- * @returns A stream relaying server-sent events as they arrive, withholding the usage chunk if `withhold` is set
- */
-function relay(withhold: boolean, done: (payload: unknown) => void): TransformStream<string, string> {
-
-	let pending = ""; // ;(let) an event split across chunks, carried over to the next one
-	let usage: unknown; // ;(let) the last payload stating usage so far, logged once the stream ends
-
-	return new TransformStream<string, string>({
-
-		transform(text, controller) {
-
-			const events = `${pending}${text}`.split(/\r?\n\r?\n/);
-
-			pending = events.at(-1) ?? "";
-
-			forward(events.slice(0, -1), controller);
-
-		},
-
-		flush(controller) {
-
-			forward(pending.trim() ? [pending] : [], controller);
-
-			done(usage);
-
-		}
-
-	});
-
-
-	function forward(events: readonly string[], controller: TransformStreamDefaultController<string>) {
-
-		const payloads = events.map(event => ({ event, payload: data(event) }));
-
-		usage = payloads.reduce((last, { payload }) => consumed(payload) === undefined ? last : payload, usage);
-
-		const relayed = payloads
-			.filter(({ payload }) => !(withhold && metered(payload)))
-			.map(({ event }) => `${event}\n\n`);
-
-		if ( relayed.length > 0 ) {
-			controller.enqueue(relayed.join(""));
-		}
-
-	}
-
-}
-
-/**
- * Extracts the payload of a server-sent event.
- *
- * @param event The event to inspect
- *
- * @returns The JSON value carried by the `data` fields of `event`, or undefined if they carry none
- */
-function data(event: string): unknown {
-
-	return decode(event
-		.split(/\r?\n/)
-		.filter(line => line.startsWith("data:"))
-		.map(line => line.slice("data:".length).trimStart())
-		.join("\n")
-	);
-
-}
-
-/**
  * States whether a chat completion chunk carries usage alone, as sent when usage is requested on a stream.
  *
  * @param payload The chunk to inspect
@@ -624,7 +542,7 @@ function data(event: string): unknown {
 function metered(payload: unknown): boolean {
 
 	return isObject(payload)
-		&& Array.isArray(payload["choices"]) && payload["choices"].length === 0
+		&& isArray(payload["choices"]) && payload["choices"].length === 0
 		&& isObject(payload["usage"]);
 
 }
@@ -638,7 +556,7 @@ function metered(payload: unknown): boolean {
  *
  * @returns The token usage stated by `payload`, output tokens including reasoning, or undefined if it states none
  */
-function consumed(payload: unknown) {
+function consumed(payload: unknown): Optional<Usage> {
 
 	const usage = !isObject(payload) ? undefined
 		: isObject(payload["usage"]) ? payload["usage"]
@@ -677,7 +595,9 @@ function consumed(payload: unknown) {
  *
  * @returns The first 16 entries of `labels`, with keys clipped to 64 characters and values to 512
  *
- * @see {@link https://platform.openai.com/docs/api-reference/responses/create#responses-create-metadata Metadata}
+ * @see [Metadata][metadata]
+ *
+ * [metadata]: https://platform.openai.com/docs/api-reference/responses/create#responses-create-metadata
  */
 function normalise(labels: Labels): Labels {
 
@@ -685,41 +605,5 @@ function normalise(labels: Labels): Labels {
 		.slice(0, 16)
 		.map(([key, value]) => [key.slice(0, 64), value.slice(0, 512)])
 	);
-
-}
-
-/**
- * Extracts string labels from a request `metadata` value.
- *
- * @param value The value to inspect
- *
- * @returns The string-valued entries of `value`, or no label if it is not an object
- */
-function strings(value: unknown): Labels {
-
-	return isObject(value)
-		? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => isString(entry[1])))
-		: {};
-
-}
-
-/**
- * Decodes a JSON payload.
- *
- * @param text The text to decode
- *
- * @returns The value `text` encodes, or undefined if it is not well-formed JSON
- */
-function decode(text: string): unknown {
-
-	try {
-
-		return JSON.parse(text);
-
-	} catch {
-
-		return undefined;
-
-	}
 
 }

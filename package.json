@@ -10,7 +10,7 @@
   ],
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*/*"
   ],
   "scripts": {
     "clean": "npm run clean --workspaces && ush rm dist docs node_modules",

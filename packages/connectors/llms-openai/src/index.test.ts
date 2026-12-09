@@ -16,6 +16,7 @@
 
 import * as sdk from "openai";
 import { type OpenAI, OpenAIError, RateLimitError, toFile } from "openai";
+import type { RunnerOptions } from "openai/lib/AbstractChatCompletionRunner";
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as connectors from "./index.js";
@@ -27,9 +28,9 @@ import { createOpenAI, embedding, json, text } from "./index.js";
  */
 const limits = vi.hoisted(() => vi.fn<(model: string, limit: number) => void>());
 
-vi.mock("@grafctory/llms/quotas", async importOriginal => {
+vi.mock("@grafctory/llms-kit/quotas", async importOriginal => {
 
-	const actual = await importOriginal<typeof import("@grafctory/llms/quotas")>();
+	const actual = await importOriginal<typeof import("@grafctory/llms-kit/quotas")>();
 
 	return {
 
@@ -91,6 +92,21 @@ describe("createOpenAI", () => {
 		total_tokens: 15,
 		completion_tokens_details: { reasoning_tokens: 3 }
 	};
+
+	/**
+	 * Collects the items of an async iterable, standing in for `Array.fromAsync`, which the ES2022 target lib lacks.
+	 */
+	async function collect<T>(items: AsyncIterable<T>): Promise<readonly T[]> {
+
+		const collected: T[] = []; // ;(mutation) accumulates async iteration, which has no functional form in ES2022
+
+		for await (const item of items) { // ;(loop) drains an async iterable, one item at a time
+			collected.push(item);
+		}
+
+		return collected;
+
+	}
 
 	/**
 	 * Creates a response of the Responses API.
@@ -222,7 +238,6 @@ describe("createOpenAI", () => {
 		});
 
 		it.each<{ readonly label: string, readonly headers: Record<string, string> }>([
-			{ label: "after the advertised delay in ms", headers: { "retry-after-ms": "10" } },
 			{ label: "after the advertised delay in seconds", headers: { "retry-after": "0.01" } },
 			{ label: "advertising no delay", headers: {} }
 		])("resumes a request rejected $label", async ({ headers }) => {
@@ -498,6 +513,114 @@ describe("createOpenAI", () => {
 
 	});
 
+	describe("tool calling", () => {
+
+		const tool = vi.fn(async () => "result");
+
+		/**
+		 * Creates a chat completion requesting a call of the test tool.
+		 */
+		function calling(): OpenAI.ChatCompletion {
+			return {
+				...completion({ content: null, finish_reason: "tool_calls" }),
+				choices: [{
+					index: 0,
+					finish_reason: "tool_calls",
+					logprobs: null,
+					message: {
+						role: "assistant",
+						content: null,
+						refusal: null,
+						tool_calls: [{ id: "call", type: "function", function: { name: "lookup", arguments: "{}" } }]
+					}
+				}]
+			};
+		}
+
+		/**
+		 * Runs the test tool through the tool runner of the SDK.
+		 */
+		function run(dispatch: typeof fetch, { tool_choice, ...options }: RunnerOptions & {
+			readonly tool_choice?: OpenAI.ChatCompletionToolChoiceOption
+		} = {}) {
+
+			return client(dispatch).chat.completions.runTools({
+				model: "gpt-test",
+				stream: false,
+				messages: [{ role: "user", content: "query" }],
+				...(tool_choice === undefined ? {} : { tool_choice }),
+				tools: [{
+					type: "function",
+					function: {
+						name: "lookup",
+						description: "",
+						parameters: { type: "object" },
+						function: tool,
+						parse: JSON.parse
+					}
+				}]
+			}, options);
+
+		}
+
+		afterEach(() => {
+			tool.mockClear();
+		});
+
+		it("resolves tool calls through the runnable tools", async () => {
+
+			const dispatch = transport(Response.json(calling()));
+
+			expect(await run(dispatch).finalContent()).toBe("prose");
+			expect(tool).toHaveBeenCalledTimes(1);
+
+		});
+
+		it("fails once the stated turn limit runs out with tool calls still pending", async () => {
+
+			const dispatch = transport(...Array.from({ length: 3 }, () => Response.json(calling())));
+
+			await expect(run(dispatch, { maxChatCompletions: 2 }).finalContent()).rejects.toThrow(/2/);
+
+			expect(dispatch).toHaveBeenCalledTimes(2);
+
+		});
+
+		it("fails once the default turn limit runs out with tool calls still pending", async () => {
+
+			const dispatch = transport(...Array.from({ length: 11 }, () => Response.json(calling())));
+
+			await expect(run(dispatch).finalContent()).rejects.toThrow(/10/);
+
+			expect(dispatch).toHaveBeenCalledTimes(10);
+
+		});
+
+		it("completes a run forcing a single function call, which ends after the call by design", async () => {
+
+			const dispatch = transport(Response.json(calling()));
+
+			await expect(run(dispatch, {
+				maxChatCompletions: 1,
+				tool_choice: { type: "function", function: { name: "lookup" } }
+			}).done()).resolves.toBeUndefined();
+
+			expect(tool).toHaveBeenCalledTimes(1);
+
+		});
+
+		it("still runs the completion callback of the caller on every turn", async () => {
+
+			const afterCompletion = vi.fn();
+
+			await run(transport(Response.json(calling())), { afterCompletion }).done();
+
+			expect(afterCompletion).toHaveBeenCalledTimes(2);
+
+		});
+
+	});
+
 	describe("streamed usage", () => {
 
 		it("requests usage on a streamed chat completion, withholding the chunk carrying it", async () => {
@@ -510,7 +633,7 @@ describe("createOpenAI", () => {
 				stream: true
 			});
 
-			expect((await Array.fromAsync(chunks)).map(({ choices }) => choices[0]?.delta.content)).toEqual(["pro", "se"]);
+			expect((await collect(chunks)).map(({ choices }) => choices[0]?.delta.content)).toEqual(["pro", "se"]);
 
 			expect(dispatch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stream_options))
 				.toEqual([{ include_usage: true }]);
@@ -528,7 +651,7 @@ describe("createOpenAI", () => {
 				stream_options: { include_usage: true }
 			});
 
-			expect((await Array.fromAsync(chunks)).map(({ usage }) => usage)).toEqual([undefined, usage]);
+			expect((await collect(chunks)).map(({ usage }) => usage)).toEqual([undefined, usage]);
 
 		});
 
@@ -560,26 +683,6 @@ describe("createOpenAI", () => {
 		function usages() {
 			return sink.mock.calls.map(([{ properties }]) => properties).filter(properties => "input" in properties);
 		}
-
-		it("logs the model, labels and token usage of a chat completion", async () => {
-
-			const dispatch = transport(Response.json({ ...completion(), usage }));
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels: { job: "load" } }).chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				metadata: { team: "data" }
-			});
-
-			expect(usages()).toEqual([{
-				model: "gpt-test",
-				labels: { job: "load", team: "data" },
-				input: 10,
-				output: 5,
-				reasoning: 3
-			}]);
-
-		});
 
 		it("logs the labels as supplied, before normalisation", async () => {
 
@@ -622,25 +725,11 @@ describe("createOpenAI", () => {
 
 		});
 
-		it("logs the token usage of a streamed chat completion", async () => {
-
-			const dispatch = transport(events(delta("prose"), metered()));
-
-			await Array.fromAsync(await client(dispatch).chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				stream: true
-			}));
-
-			expect(usages()).toEqual([{ model: "gpt-test", labels: {}, input: 10, output: 5, reasoning: 3 }]);
-
-		});
-
 		it("logs the token usage of a streamed response", async () => {
 
 			const dispatch = transport(events({ type: "response.completed", sequence_number: 0, response: answer() }));
 
-			await Array.fromAsync(await client(dispatch).responses.create({
+			await collect(await client(dispatch).responses.create({
 				model: "gpt-test",
 				input: "query",
 				stream: true
@@ -676,6 +765,8 @@ describe("text", () => {
 		expect(() => text(completion({ content: null, refusal: "refused" }))).toThrow(Error);
 
 	});
+
+	// ;(cast) the literal types are consumed as finish reasons of the SDK completion type
 
 	it.each(["length", "content_filter"] as const)("fails on a generation stopped for <%s>", async finish_reason => {
 

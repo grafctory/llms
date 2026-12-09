@@ -40,17 +40,40 @@ package pulls in only the SDK its own provider needs and re-exports it in full, 
 types from the connector and never install the SDK themselves. The [@grafctory/gear]
 job executor ships separately: install it directly to set up and run the jobs putting tasks and connectors to work.
 
-| Package                 | Description                  |
-|-------------------------|------------------------------|
-| [@grafctory/llms]        | AI tasks and shared services |
-| [@grafctory/llms-google] | Google model connectors      |
-| [@grafctory/llms-openai] | OpenAI model connectors      |
+| Layer      | Package                  | Description                   |
+|------------|--------------------------|-------------------------------|
+| Components | [@grafctory/llms]        | AI tasks and shared services  |
+|            | [@grafctory/llms-kit]    | Shared support for connectors |
+|            | [@grafctory/llms-suite]  | Connector conformance suite   |
+| Connectors | [@grafctory/llms-google] | Google model connectors       |
+|            | [@grafctory/llms-openai] | OpenAI model connectors       |
 
 [@grafctory/llms]: https://grafctory.github.io/llms/modules/_grafctory_llms.html
+
+[@grafctory/llms-kit]: https://grafctory.github.io/llms/modules/_grafctory_llms-kit.html
+
+[@grafctory/llms-suite]: https://grafctory.github.io/llms/modules/_grafctory_llms-suite.html
 
 [@grafctory/llms-google]: https://grafctory.github.io/llms/modules/_grafctory_llms-google.html
 
 [@grafctory/llms-openai]: https://grafctory.github.io/llms/modules/_grafctory_llms-openai.html
+
+# Guarantees
+
+Each connector package ships a drop-in replacement for the client of its vendor SDK. The client behaves as the SDK
+client does, less the defects of the API and of the SDK it works around. Every client also holds all the models it
+reaches to the same guarantees, whichever provider serves them and whichever SDK surface issues their requests:
+
+- **Rate quotas**: requests are paced per model, and those rejected over the quota resume after the advertised delay
+- **SDK retries**: other failures are left to the SDK retry policy, on by default and configured as on the vendor client
+- **Usage logging**: every request naming a model is logged with its model, labels and token usage, streamed or not
+- **Partial streams**: a stream the caller drops before it ends is logged with the usage it carried up to that point
+- **Labels**: client and request labels are merged, then attached where the provider accepts them, within its limits
+- **Function calling**: an SDK tool loop running out of turns with calls still pending fails rather than stopping
+- **Complete results**: the `text` and `json` extractors fail on output the model withheld, refused or cut short
+
+A long run thus keeps within the quota instead of failing, and a cost spike can be traced from the log alone to the
+job causing it. Each connector package lists the defects its client fixes for its own provider alone.
 
 # Usage
 

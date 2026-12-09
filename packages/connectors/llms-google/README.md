@@ -38,6 +38,19 @@ npm install @grafctory/llms-google  # this package
 > TypeScript consumers must use `"moduleResolution": "nodenext"/"node16"/"bundler"` in `tsconfig.json`.
 > The legacy `"node"` resolver is not supported.
 
+# Fixes
+
+Beyond the [guarantees] shared by all connectors, the client fixes these defects of the Gemini API and its SDK:
+
+- **Interactions**: interactions are paced and logged, and a background one is logged once, as soon as it finishes
+- **Retries**: `models` requests retry transient failures by default, as `interactions` requests already do
+- **Property order**: JSON responses list properties in the order the `responseJsonSchema` declares, not alphabetically
+- **Quota limits**: a model is held to the request limit the API states when it first rejects a request over it
+- **Model ids**: a model id stated bare or with a `models/` prefix draws on the single rate quota both spellings share
+- **Labels**: labels are attached on Vertex AI alone, as the Gemini Developer API rejects them in any form
+
+[guarantees]: https://github.com/grafctory/llms#guarantees
+
 # Usage
 
 See the [API reference](https://grafctory.github.io/llms/modules/_grafctory_llms-google.html).
