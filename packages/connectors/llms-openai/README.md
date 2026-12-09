@@ -10,8 +10,9 @@
 OpenAI model connectors for [@grafctory/llms].
 
 Connects AI jobs to OpenAI models, ready to work alongside any other task in a pipeline. Long runs proceed reliably to
-completion, and every result a job receives from a model can be trusted as complete. The cost of each request is logged
-under the labels of the job issuing it, so any spike can be traced back to its source.
+completion, and every result a job receives from a model can be trusted as complete. A model request stating no limit on
+its spend is refused before it costs anything, so no job can run up an open-ended bill. The cost of each request is
+logged under the labels of the job issuing it, so any spike can be traced back to its source.
 
 [@grafctory/llms]: https://github.com/grafctory/llms
 

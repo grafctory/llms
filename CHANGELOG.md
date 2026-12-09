@@ -25,9 +25,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from the new modules
 - **Breaking**: `createGoogleAI` clients hold `interactions` requests to the same guarantees as `models` ones: pacing,
   quota recovery, labels and usage logging ([#13](https://github.com/grafctory/llms/issues/13)); function calling
-  runs on the SDK loop, so the turn limit defaults to the SDK 10 rather than unlimited, the `usageMetadata` of a
-  response states the usage of its last turn alone, and a function call with no callable tool declared is returned
-  rather than thrown
+  runs on the SDK loop, so the `usageMetadata` of a response states the usage of its last turn alone, and a function
+  call with no callable tool declared is returned rather than thrown
+- **Breaking**: `createGoogleAI` and `createOpenAI` clients refuse a request leaving its spend unbounded before it
+  reaches the model ([#11](https://github.com/grafctory/llms/issues/11)); a generation request must state its output
+  cap (`maxOutputTokens`, `max_output_tokens`, `max_completion_tokens` or `max_tokens`) or fails with a 400 bad
+  request error, and a function calling loop must state its turn limit (`maximumRemoteCalls`, `maxChatCompletions`)
+  or throws; no default applies in their place, and Google interactions naming an `agent` are exempt, as the API
+  offers no output cap on them
 - `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
 
 ### Fixed

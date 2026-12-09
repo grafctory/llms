@@ -20,13 +20,16 @@ import {
 	type CallableTool,
 	EmbedContentResponse,
 	FinishReason,
+	type GenerateContentParameters,
 	GenerateContentResponse,
 	type GenerateContentResponseUsageMetadata,
+	type GoogleGenAI,
 	type GoogleGenAIOptions,
 	type Part
 } from "@google/genai";
 import type { Lazy } from "@grafctory/core";
-import type { Labels } from "@grafctory/llms/labels";
+import type { Labels, Usage } from "@grafctory/llms/labels";
+import { testClient } from "@grafctory/llms-suite";
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import * as connectors from "./index.js";
@@ -98,6 +101,10 @@ describe("createGoogleAI", () => {
 	};
 
 	const vertex: GoogleGenAIOptions = { vertexai: true, project: "test", location: "us-central1", apiKey: "test" };
+
+	const cap = { maxOutputTokens: 256 };
+	const capped = { generation_config: { max_output_tokens: 256 } };
+	const looping = { tools: [tool], automaticFunctionCalling: { maximumRemoteCalls: 10 } };
 
 	/**
 	 * Collects the items of an async iterable, standing in for `Array.fromAsync`, which the ES2022 target lib lacks.
@@ -222,13 +229,113 @@ describe("createGoogleAI", () => {
 	 * Submits a content generation request through a new client.
 	 */
 	function submit(dispatch: typeof fetch, config?: sdk.GenerateContentConfig) {
-		return client(dispatch).models.generateContent({ model: "gemini-3-flash", contents: "query", config });
+		return client(dispatch).models.generateContent({
+			model: "gemini-3-flash", contents: "query", config: { ...cap, ...config }
+		});
 	}
 
 	afterEach(() => {
 		limits.mockReset();
 	});
 
+
+	describe("spend bounds", () => {
+
+		it.each<{
+			readonly label: string
+			readonly error: string
+			readonly field: string
+			readonly issue: (ai: ReturnType<typeof client>) => Promise<unknown>
+		}>([
+			{
+				label: "content generation",
+				error: "ApiError",
+				field: "maxOutputTokens",
+				issue: ai => ai.models.generateContent({ model: "gemini-3-flash", contents: "query" })
+			},
+			{
+				label: "streamed content generation",
+				error: "ApiError",
+				field: "maxOutputTokens",
+				issue: async ai => collect(await ai.models.generateContentStream({
+					model: "gemini-3-flash",
+					contents: "query"
+				}))
+			},
+			{
+				label: "model interaction",
+				error: "BadRequestError",
+				field: "max_output_tokens",
+				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+			}
+		])("refuses a $label request stating no output cap with a 400 $error naming $field", async ({
+			error, field, issue
+		}) => {
+
+			const dispatch = transport();
+
+			const request = issue(client(dispatch));
+
+			await expect(request).rejects.toThrow(expect.objectContaining({
+				status: 400,
+				message: expect.stringContaining(field)
+			}));
+
+			expect(Object.getPrototypeOf(await request.catch((e: unknown) => e)).constructor.name).toBe(error);
+
+			expect(dispatch).not.toHaveBeenCalled();
+
+		});
+
+		it("names the model and the labels of a request refused for stating no output cap", async () => {
+
+			const dispatch = transport();
+
+			const request = client(dispatch, { labels: { job: "load" } }).models.generateContent({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: { labels: { team: "data" } }
+			});
+
+			const message = await request.then(() => "", (e: unknown) => String(e));
+
+			expect(message).toMatch(/gemini-3-flash/);
+			expect(message).toMatch(/labels \[team=data, job=load\]/);
+
+		});
+
+		it("lets an agent interaction stating no output cap through", async () => {
+
+			const dispatch = transport(interaction());
+
+			await client(dispatch).interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" });
+
+			expect(dispatch).toHaveBeenCalledTimes(1);
+
+		});
+
+		it.each([
+			{ mode: "plain", stream: false },
+			{ mode: "streamed", stream: true }
+		])("refuses a $mode request declaring callable tools with no turn limit, naming the missing field", async ({
+			stream
+		}) => {
+
+			const dispatch = transport();
+
+			const params = { model: "gemini-3-flash", contents: "query", config: { ...cap, tools: [tool] } };
+
+			const request = stream
+				? client(dispatch).models.generateContentStream(params).then(collect)
+				: client(dispatch).models.generateContent(params);
+
+			await expect(request).rejects.toThrow(/maximumRemoteCalls/);
+
+			expect(dispatch).not.toHaveBeenCalled();
+
+		});
+
+	});
 
 	describe("retry", () => {
 
@@ -239,7 +346,7 @@ describe("createGoogleAI", () => {
 			const dispatch = transport(unavailable());
 
 			const response = await createGoogleAI({ apiKey: "test", httpOptions: { fetch: dispatch } }).models
-				.generateContent({ model: "gemini-3-flash", contents: "query" });
+				.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
 
 			expect(dispatch).toHaveBeenCalledTimes(2);
 			expect(output(response)).toBe("prose");
@@ -251,7 +358,7 @@ describe("createGoogleAI", () => {
 			const dispatch = transport(unavailable());
 
 			await expect(createGoogleAI({ apiKey: "test", httpOptions: { retryOptions: undefined, fetch: dispatch } })
-				.models.generateContent({ model: "gemini-3-flash", contents: "query" })
+				.models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap })
 			).rejects.toThrow(ApiError);
 
 			expect(dispatch).toHaveBeenCalledTimes(1);
@@ -263,7 +370,7 @@ describe("createGoogleAI", () => {
 			const dispatch = transport(unavailable(), unavailable(), unavailable());
 
 			await expect(client(dispatch, { httpOptions: { retryOptions: { attempts: 4, ...quick } } }).models
-				.generateContent({ model: "gemini-3-flash", contents: "query" })
+				.generateContent({ model: "gemini-3-flash", contents: "query", config: cap })
 			).resolves.toBeDefined();
 
 			expect(dispatch).toHaveBeenCalledTimes(4);
@@ -275,7 +382,7 @@ describe("createGoogleAI", () => {
 			const dispatch = transport(unavailable(), unavailable(), unavailable());
 
 			await expect(client(dispatch, { httpOptions: { retryOptions: { attempts: 2, ...quick } } }).models
-				.generateContent({ model: "gemini-3-flash", contents: "query" })
+				.generateContent({ model: "gemini-3-flash", contents: "query", config: cap })
 			).rejects.toThrow(ApiError);
 
 			expect(dispatch).toHaveBeenCalledTimes(2);
@@ -286,7 +393,7 @@ describe("createGoogleAI", () => {
 
 			const dispatch = transport(unavailable(), interaction());
 
-			const response = await client(dispatch).interactions.create({ model: "gemini-3-flash", input: "query" });
+			const response = await client(dispatch).interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
 
 			expect(dispatch).toHaveBeenCalledTimes(2);
 			expect(response.status).toBe("completed");
@@ -307,7 +414,8 @@ describe("createGoogleAI", () => {
 				answer: () => events({ candidates: [{ content: { role: "model", parts: [prose] } }] }),
 				issue: async ai => collect(await ai.models.generateContentStream({
 					model: "gemini-3-flash",
-					contents: "query"
+					contents: "query",
+					config: cap
 				}))
 			},
 			{
@@ -323,7 +431,7 @@ describe("createGoogleAI", () => {
 			{
 				label: "interaction",
 				answer: () => interaction(),
-				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped })
 			}
 		])("resumes a $label request rejected over the quota after the advertised delay", async ({ answer, issue }) => {
 
@@ -362,7 +470,7 @@ describe("createGoogleAI", () => {
 			await client(transport(exhausted("0s", [{
 				quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
 				quotaValue: "15"
-			}]))).models.generateContent({ model: "models/gemini-3-flash", contents: "query" });
+			}]))).models.generateContent({ model: "models/gemini-3-flash", contents: "query", config: cap });
 
 			expect(limits).toHaveBeenCalledWith("gemini-3-flash", 15);
 
@@ -408,7 +516,7 @@ describe("createGoogleAI", () => {
 
 			const dispatch = transport(generation({ parts: [call] }));
 
-			const response = await submit(dispatch, { tools: [tool] });
+			const response = await submit(dispatch, looping);
 
 			expect((await issued(dispatch))[1]?.body.contents).toEqual([
 				{ role: "user", parts: [{ text: "query" }] },
@@ -427,7 +535,7 @@ describe("createGoogleAI", () => {
 			const responseJsonSchema = { type: "object", properties: { label: { type: "string" } } };
 
 			const response = await submit(dispatch, {
-				tools: [tool],
+				...looping,
 				responseMimeType: "application/json",
 				responseJsonSchema
 			});
@@ -452,24 +560,14 @@ describe("createGoogleAI", () => {
 
 		});
 
-		it("fails once the stated turn limit runs out with function calls still pending", async () => {
+		it("needs no turn limit on a request declaring no callable tools", async () => {
 
-			const dispatch = transport(...Array.from({ length: 3 }, () => generation({ parts: [call] })));
+			const dispatch = transport(generation({ parts: [call] }));
 
-			await expect(submit(dispatch, { tools: [tool], automaticFunctionCalling: { maximumRemoteCalls: 2 } }))
-				.rejects.toThrow(/2/);
+			const response = await submit(dispatch, { tools: [{ functionDeclarations: [{ name: "lookup" }] }] });
 
-			expect(dispatch).toHaveBeenCalledTimes(2);
-
-		});
-
-		it("fails once the default turn limit of 10 runs out with function calls still pending", async () => {
-
-			const dispatch = transport(...Array.from({ length: 11 }, () => generation({ parts: [call] })));
-
-			await expect(submit(dispatch, { tools: [tool] })).rejects.toThrow(/10/);
-
-			expect(dispatch).toHaveBeenCalledTimes(10);
+			expect(dispatch).toHaveBeenCalledTimes(1);
+			expect(response.functionCalls).toEqual([call.functionCall]);
 
 		});
 
@@ -488,7 +586,7 @@ describe("createGoogleAI", () => {
 			async function stream(dispatch: typeof fetch, config?: sdk.GenerateContentConfig) {
 
 				const generation = await client(dispatch).models.generateContentStream({
-					model: "gemini-3-flash", contents: "query", config
+					model: "gemini-3-flash", contents: "query", config: { ...cap, ...config }
 				});
 
 				return (await collect(generation)).map(chunk => chunk.text);
@@ -499,7 +597,7 @@ describe("createGoogleAI", () => {
 
 				const dispatch = transport(chunks(call), chunks(prose));
 
-				expect(await stream(dispatch, { tools: [tool] })).toContain("prose");
+				expect(await stream(dispatch, looping)).toContain("prose");
 				expect(dispatch).toHaveBeenCalledTimes(2);
 
 			});
@@ -611,11 +709,166 @@ describe("createGoogleAI", () => {
 			await collect(await client(dispatch).models.generateContentStream({
 				model: "gemini-3-flash",
 				contents: "query",
-				config: { responseMimeType: "application/json", responseJsonSchema: unordered }
+				config: { ...cap, responseMimeType: "application/json", responseJsonSchema: unordered }
 			}));
 
 			expect((await issued(dispatch)).map(({ body }) => body.generationConfig.responseJsonSchema))
 				.toEqual([ordered]);
+
+		});
+
+	});
+
+	describe("usage log", () => {
+
+		const sink = vi.fn<Sink>();
+
+		beforeEach(() => {
+			configureSync({
+				reset: true,
+				sinks: { sink },
+				loggers: [
+					{ category: ["/"], lowestLevel: "info", sinks: ["sink"] },
+					{ category: ["logtape", "meta"], lowestLevel: "warning", sinks: [] }
+				]
+			});
+		});
+
+		afterEach(() => {
+			resetSync();
+			sink.mockReset();
+		});
+
+		/**
+		 * Lists the usage logged so far, one entry per request.
+		 */
+		function usages() {
+			return sink.mock.calls.map(([{ properties }]) => properties).filter(properties => "input" in properties);
+		}
+
+		const spent = { total_input_tokens: 10, total_tool_use_tokens: 1, total_output_tokens: 2, total_thought_tokens: 3 };
+
+		it("logs the model, labels and token usage of a request, labels included on the Gemini Developer API", async () => {
+
+			await client(transport(generation({
+				usage: { promptTokenCount: 10, toolUsePromptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 3 }
+			})), { labels: { job: "load" } }).models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("logs the labels merged with those of the request, as supplied", async () => {
+
+			await client(transport(generation({ usage: { promptTokenCount: 1 } })), {
+				...vertex,
+				labels: { job: "load", trace: "/events/coimbra-university" }
+			}).models.generateContent({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: { ...cap, labels: { job: "probe" } }
+			});
+
+			expect(usages()).toEqual([expect.objectContaining({
+				labels: { job: "probe", trace: "/events/coimbra-university" }
+			})]);
+
+		});
+
+		it("logs every function calling turn on its own", async () => {
+
+			await submit(transport(
+				generation({ parts: [call], usage: { promptTokenCount: 10, candidatesTokenCount: 1 } }),
+				generation({ usage: { promptTokenCount: 20, candidatesTokenCount: 2 } })
+			), looping);
+
+			expect(usages()).toEqual([
+				expect.objectContaining({ input: 10, output: 1 }),
+				expect.objectContaining({ input: 20, output: 2 })
+			]);
+
+		});
+
+		it("logs a streamed generation once it completes", async () => {
+
+			const chunks = await client(transport(events(
+				{ candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }], usageMetadata: { promptTokenCount: 10 } },
+				{
+					candidates: [{ content: { role: "model", parts: [{ text: "se" }] } }],
+					usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 }
+				}
+			))).models.generateContentStream({ model: "gemini-3-flash", contents: "query", config: cap });
+
+			expect((await collect(chunks)).map(output)).toEqual(["pro", "se"]);
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: {}, input: 10, output: 2, reasoning: 0 }]);
+
+		});
+
+		it("logs an interaction completed at creation", async () => {
+
+			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
+				.interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("logs a streamed interaction once it completes", async () => {
+
+			const stream = await client(transport(events(
+				{ event_type: "interaction.created", interaction: { id: "interaction", status: "in_progress" } },
+				{ event_type: "interaction.completed", interaction: { id: "interaction", status: "completed", usage: spent } }
+			))).interactions.create({ model: "gemini-3-flash", input: "query", ...capped, stream: true });
+
+			await collect(stream);
+
+			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", input: 11, output: 5 })]);
+
+		});
+
+		it("logs a background interaction once a poll first shows it completed, under its creation labels", async () => {
+
+			const labels = vi.fn<() => Labels>()
+				.mockReturnValueOnce({ job: "one" })
+				.mockReturnValue({ job: "two" });
+
+			const ai = client(transport(
+				interaction({ status: "in_progress" }),
+				interaction({ status: "in_progress" }),
+				interaction({ usage: spent }),
+				interaction({ usage: spent })
+			), { labels });
+
+			await ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped, background: true });
+
+			expect(usages()).toEqual([]);
+
+			await ai.interactions.get("interaction");
+			await ai.interactions.get("interaction");
+			await ai.interactions.get("interaction");
+
+			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
+
+		});
+
+		it("never logs again an interaction completed at creation", async () => {
+
+			const ai = client(transport(interaction({ usage: spent }), interaction({ usage: spent })));
+
+			await ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
+			await ai.interactions.get("interaction");
+
+			expect(usages()).toHaveLength(1);
+
+		});
+
+		it("logs a completed interaction the client did not create under the client labels", async () => {
+
+			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
+				.interactions.get("interaction");
+
+			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", labels: { job: "load" } })]);
 
 		});
 
@@ -633,7 +886,7 @@ describe("createGoogleAI", () => {
 			await client(dispatch, options).models.generateContent({
 				model: "gemini-3-flash",
 				contents: "query",
-				config: labels ? { labels } : {}
+				config: { ...cap, ...(labels ? { labels } : {}) }
 			});
 
 			return (await issued(dispatch)).map(({ body }) => body.labels);
@@ -721,8 +974,8 @@ describe("createGoogleAI", () => {
 
 			const ai = client(dispatch, { ...vertex, labels });
 
-			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query" });
-			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query" });
+			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
+			await ai.models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
 
 			expect((await issued(dispatch)).map(({ body }) => body.labels)).toEqual([{ job: "one" }, { job: "two" }]);
 
@@ -742,14 +995,17 @@ describe("createGoogleAI", () => {
 			{
 				label: "every function calling turn",
 				answer: () => generation({ parts: [call] }),
-				issue: ai => ai.models.generateContent({ model: "gemini-3-flash", contents: "query", config: { tools: [tool] } })
+				issue: ai => ai.models.generateContent({
+					model: "gemini-3-flash", contents: "query", config: { ...cap, ...looping }
+				})
 			},
 			{
 				label: "streamed content generation",
 				answer: () => events({ candidates: [{ content: { role: "model", parts: [prose] } }] }),
 				issue: async ai => collect(await ai.models.generateContentStream({
 					model: "gemini-3-flash",
-					contents: "query"
+					contents: "query",
+					config: cap
 				}))
 			},
 			{
@@ -765,7 +1021,7 @@ describe("createGoogleAI", () => {
 			{
 				label: "interaction creation",
 				answer: () => interaction(),
-				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped })
 			}
 		])("attaches labels to $label on Vertex AI", async ({ answer, issue }) => {
 
@@ -794,163 +1050,115 @@ describe("createGoogleAI", () => {
 
 	});
 
-	describe("usage log", () => {
+});
 
-		const sink = vi.fn<Sink>();
+describe("conformance", () => {
 
-		beforeEach(() => {
-			configureSync({
-				reset: true,
-				sinks: { sink },
-				loggers: [
-					{ category: ["/"], lowestLevel: "info", sinks: ["sink"] },
-					{ category: ["logtape", "meta"], lowestLevel: "warning", sinks: [] }
-				]
-			});
-		});
+	const model = "gemini-3-flash";
 
-		afterEach(() => {
-			resetSync();
-			sink.mockReset();
-		});
+	const cap = { maxOutputTokens: 256 };
 
-		/**
-		 * Lists the usage logged so far, one entry per request.
-		 */
-		function usages() {
-			return sink.mock.calls.map(([{ properties }]) => properties).filter(properties => "input" in properties);
+	const call: Part = { functionCall: { name: "lookup", args: {} } };
+
+	const tool: CallableTool = {
+		tool: async () => ({ functionDeclarations: [{ name: "lookup" }] }),
+		callTool: async () => [{ functionResponse: { name: "lookup", response: {} } }]
+	};
+
+	/**
+	 * Creates a response payload carrying a single candidate made of the given parts.
+	 */
+	function candidate(...parts: readonly Part[]) {
+		return { candidates: [{ content: { role: "model", parts } }] };
+	}
+
+	/**
+	 * States a usage in the form of the usage metadata of a response.
+	 */
+	function metadata({ input, output, reasoning }: Usage) {
+		return { promptTokenCount: input, candidatesTokenCount: output-reasoning, thoughtsTokenCount: reasoning };
+	}
+
+	/**
+	 * Issues a content generation request through a client, draining the stream of a streamed one.
+	 */
+	async function issue(client: GoogleGenAI, params: GenerateContentParameters, stream: boolean): Promise<unknown> {
+
+		if ( stream ) {
+
+			for await (const _ of await client.models.generateContentStream(params)) { // ;(loop) drains the stream
+			}
+
+			return undefined;
+
+		} else {
+
+			return client.models.generateContent(params);
+
 		}
 
-		const spent = { total_input_tokens: 10, total_tool_use_tokens: 1, total_output_tokens: 2, total_thought_tokens: 3 };
+	}
 
-		it("logs the model, labels and token usage of a request, labels included on the Gemini Developer API", async () => {
-
-			await client(transport(generation({
-				usage: { promptTokenCount: 10, toolUsePromptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 3 }
-			})), { labels: { job: "load" } }).models.generateContent({ model: "gemini-3-flash", contents: "query" });
-
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
-
+	/**
+	 * Creates a server-sent event stream carrying the given payloads.
+	 */
+	function events(...payloads: readonly unknown[]) {
+		return new Response(payloads.map(payload => `data: ${JSON.stringify(payload)}\r\n\r\n`).join(""), {
+			headers: { "content-type": "text/event-stream" }
 		});
+	}
 
-		it("logs the labels merged with those of the request, as supplied", async () => {
 
-			await client(transport(generation({ usage: { promptTokenCount: 1 } })), {
-				...vertex,
-				labels: { job: "load", trace: "/events/coimbra-university" }
-			}).models.generateContent({
-				model: "gemini-3-flash",
-				contents: "query",
-				config: { labels: { job: "probe" } }
-			});
+	testClient<GoogleGenAI>({
 
-			expect(usages()).toEqual([expect.objectContaining({
-				labels: { job: "probe", trace: "/events/coimbra-university" }
-			})]);
+		model,
 
-		});
+		client: ({ fetch, labels }) => createGoogleAI({
+			apiKey: "test",
+			...(labels ? { labels } : {}),
+			httpOptions: { retryOptions: { attempts: 1 }, fetch }
+		}),
 
-		it("logs every function calling turn on its own", async () => {
+		generate: (client, labels) => client.models.generateContent({
+			model, contents: "query", config: { ...cap, ...(labels ? { labels: { ...labels } } : {}) }
+		}),
 
-			await submit(transport(
-				generation({ parts: [call], usage: { promptTokenCount: 10, candidatesTokenCount: 1 } }),
-				generation({ usage: { promptTokenCount: 20, candidatesTokenCount: 2 } })
-			), { tools: [tool] });
+		stream: client => client.models.generateContentStream({ model, contents: "query", config: cap }),
 
-			expect(usages()).toEqual([
-				expect.objectContaining({ input: 10, output: 1 }),
-				expect.objectContaining({ input: 20, output: 2 })
-			]);
+		uncapped: (client, stream) => issue(client, { model, contents: "query" }, stream),
 
-		});
+		loop: (client, { limit, stream }) => issue(client, {
+			model,
+			contents: "query",
+			config: {
+				...cap,
+				tools: [tool],
+				...(limit === undefined ? {} : { automaticFunctionCalling: { maximumRemoteCalls: limit } })
+			}
+		}, stream),
 
-		it("logs a streamed generation once it completes", async () => {
+		generation: usage => Response.json({ ...candidate({ text: "prose" }), usageMetadata: metadata(usage) }),
 
-			const chunks = await client(transport(events(
-				{ candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }], usageMetadata: { promptTokenCount: 10 } },
-				{
-					candidates: [{ content: { role: "model", parts: [{ text: "se" }] } }],
-					usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 }
-				}
-			))).models.generateContentStream({ model: "gemini-3-flash", contents: "query" });
+		chunks: usage => events(
+			{ ...candidate({ text: "pro" }), usageMetadata: metadata(usage) },
+			{ ...candidate({ text: "se" }), usageMetadata: metadata(usage) }
+		),
 
-			expect((await collect(chunks)).map(output)).toEqual(["pro", "se"]);
+		calling: stream => stream ? events(candidate(call)) : Response.json(candidate(call)),
 
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: {}, input: 10, output: 2, reasoning: 0 }]);
+		limited: delay => Response.json({
+			error: {
+				code: 429,
+				status: "RESOURCE_EXHAUSTED",
+				details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: `${delay/1000}s` }]
+			}
+		}, { status: 429 }),
 
-		});
-
-		it("logs an interaction completed at creation", async () => {
-
-			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
-				.interactions.create({ model: "gemini-3-flash", input: "query" });
-
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
-
-		});
-
-		it("logs a streamed interaction once it completes", async () => {
-
-			const stream = await client(transport(events(
-				{ event_type: "interaction.created", interaction: { id: "interaction", status: "in_progress" } },
-				{ event_type: "interaction.completed", interaction: { id: "interaction", status: "completed", usage: spent } }
-			))).interactions.create({ model: "gemini-3-flash", input: "query", stream: true });
-
-			await collect(stream);
-
-			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", input: 11, output: 5 })]);
-
-		});
-
-		it("logs a background interaction once a poll first shows it completed, under its creation labels", async () => {
-
-			const labels = vi.fn<() => Labels>()
-				.mockReturnValueOnce({ job: "one" })
-				.mockReturnValue({ job: "two" });
-
-			const ai = client(transport(
-				interaction({ status: "in_progress" }),
-				interaction({ status: "in_progress" }),
-				interaction({ usage: spent }),
-				interaction({ usage: spent })
-			), { labels });
-
-			await ai.interactions.create({ model: "gemini-3-flash", input: "query", background: true });
-
-			expect(usages()).toEqual([]);
-
-			await ai.interactions.get("interaction");
-			await ai.interactions.get("interaction");
-			await ai.interactions.get("interaction");
-
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
-
-		});
-
-		it("never logs again an interaction completed at creation", async () => {
-
-			const ai = client(transport(interaction({ usage: spent }), interaction({ usage: spent })));
-
-			await ai.interactions.create({ model: "gemini-3-flash", input: "query" });
-			await ai.interactions.get("interaction");
-
-			expect(usages()).toHaveLength(1);
-
-		});
-
-		it("logs a completed interaction the client did not create under the client labels", async () => {
-
-			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
-				.interactions.get("interaction");
-
-			expect(usages()).toEqual([expect.objectContaining({ model: "gemini-3-flash", labels: { job: "load" } })]);
-
-		});
+		unavailable: () => Response.json({ error: { code: 503, status: "UNAVAILABLE" } }, { status: 503 })
 
 	});
 
 });
-
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

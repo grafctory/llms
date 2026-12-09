@@ -18,8 +18,9 @@
  * Google model connectors.
  *
  * Connects AI jobs to Google models, ready to work alongside any other task in a pipeline. Long runs proceed reliably
- * to completion, and every result a job receives from a model can be trusted as complete. The cost of each request is
- * logged under the labels of the job issuing it, so any spike can be traced back to its source.
+ * to completion, and every result a job receives from a model can be trusted as complete. A model request stating no
+ * limit on its spend is refused before it costs anything, so no job can run up an open-ended bill. The cost of each
+ * request is logged under the labels of the job issuing it, so any spike can be traced back to its source.
  *
  * Stands in for the Google GenAI SDK, whose whole surface it re-exports: import SDK values and types from here rather
  * than from `@google/genai`, so they always match the client and no direct dependency on the SDK is needed.
@@ -68,9 +69,12 @@ export * from "@google/genai";
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * The turn limit the SDK applies to a function calling loop stating none.
+ * The model methods generating content, whose requests must state an output cap.
  */
-const MaximumRemoteCalls = 10;
+const Generating: ReadonlySet<string> = new Set([
+	"generateContent",
+	"streamGenerateContent"
+]);
 
 /**
  * The model methods whose requests are paced, logged and, where they take them, labelled.
@@ -101,9 +105,10 @@ const Labelled: ReadonlySet<string> = new Set([
 /**
  * Creates a Gemini API client that works around known API limitations.
  *
- * The client exposes the full {@link GoogleGenAI} surface, behaving as the SDK client does but for the defects it
- * works around. Every request naming a model is paced against the published rate quotas and logged with its cost,
- * whichever SDK surface issues it, so `models` and `interactions` alike keep within the quota over long runs.
+ * The client exposes the full {@link GoogleGenAI} surface, behaving as the SDK client does but for the defects it works
+ * around and for the requests it refuses as leaving their spend unbounded. Every request naming a model is paced
+ * against the published rate quotas and logged with its cost, whichever SDK surface issues it, so requests sent
+ * through `models` and `interactions` alike keep within the quota over long runs.
  *
  * @param options The client options, as accepted by the {@link GoogleGenAI} constructor; if omitted, the SDK defaults
  *                apply, reading the API key for the Gemini API from the environment. Vertex AI is reached instead by
@@ -124,7 +129,18 @@ const Labelled: ReadonlySet<string> = new Set([
  * A client is meant to be configured once by the consumer binding it, so that credentials and endpoint are settled for
  * a whole execution rather than repeated by each job that draws on the same models.
  *
- * The client takes over three concerns the API and the SDK leave to the caller:
+ * The client takes over four concerns the API and the SDK leave to the caller:
+ *
+ * - **Spend bounds**: a request is refused unless it states every limit on its spend, as no default fits every task. A
+ *   content generation request, streamed or not, must state `maxOutputTokens`. An interaction naming a model must state
+ *   `max_output_tokens` in its `generation_config`. A request stating no output cap fails with a 400 error naming the
+ *   model, the labels and the missing field. The error is the bad request error of the SDK surface issuing the request,
+ *   an `ApiError` on `models` and a `BadRequestError` on `interactions`, and is never retried. A request declaring
+ *   `CallableTool` tools with automatic function calling enabled must also state
+ *   `automaticFunctionCalling.maximumRemoteCalls`, or it fails with an {@link !Error Error}. Both checks run before
+ *   anything reaches the model, and a request stating its bounds is issued exactly as the SDK issues it. Requests
+ *   generating no tokens, such as embeddings, token counts and image or video generation, need no output cap. Requests
+ *   submitted through a batch job are issued unchecked, so the caller must bound their output by other means.
  *
  * - **Quota control**: every request naming a model is paced against a per-model adaptive throttle. A request rejected
  *   over the rate quota is resumed after the `RetryInfo` delay the API advertises, so a long run keeps within the quota
@@ -135,7 +151,7 @@ const Labelled: ReadonlySet<string> = new Set([
  *   such as file uploads or interaction polls, are issued unpaced, as no model quota applies to them.
  *
  * - **Function calling**: the SDK resolves the function calls of a request declaring `CallableTool` tools, issuing one
- *   paced request per turn, up to `automaticFunctionCalling.maximumRemoteCalls` turns or the SDK default of 10. The
+ *   paced request per turn, up to the `automaticFunctionCalling.maximumRemoteCalls` turns the request states. The
  *   request fails with an {@link !Error Error} if the turn limit runs out while the model still requests function
  *   calls, streamed or not, so a generation cut short is never taken as complete and no turn beyond the limit is paid.
  *   The `usageMetadata` of a returned response states the usage of its last turn alone, while the log accounts for
@@ -146,6 +162,11 @@ const Labelled: ReadonlySet<string> = new Set([
  *   An object stating its own `propertyOrdering` keeps it, and the caller's schema is never modified. The order is a
  *   strong hint the model may not strictly follow, so properties whose values are needed must still be required.
  *   Property names made of digits alone always come first, as JavaScript lists them ahead of any other key.
+ *
+ * > [!WARNING]
+ * >
+ * > An interaction naming an `agent` rather than a model is issued with no output cap check, as the API offers no
+ * > output cap on agent interactions. Its spend is left unbounded, so bound agent runs by other means.
  *
  * > [!WARNING]
  * >
@@ -171,7 +192,8 @@ const Labelled: ReadonlySet<string> = new Set([
  * > [!NOTE]
  * >
  * > Interactions retry transient failures under their own SDK policy, whatever `httpOptions.retryOptions` states. Live
- * > API sessions run over a WebSocket the client cannot reach, so they are neither paced, labelled nor logged.
+ * > API sessions run over a WebSocket the client cannot reach, so they are neither paced, labelled nor logged. They are
+ * > not refused for stating no output cap either, so bound their spend by other means.
  *
  * @see [Function calling][function-calling]
  * @see [Structured output][structured-output]
@@ -230,13 +252,13 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 
 			generateContent: (generateContent =>
 
-					async (params: GenerateContentParameters) => bounded(params, await generateContent(params))
+					async (params: GenerateContentParameters) => bounded(params, await generateContent(restricted(params)))
 
 			)(ai.models.generateContent.bind(ai.models)),
 
 			generateContentStream: (generateContentStream =>
 
-					async (params: GenerateContentParameters) => streamed(params, await generateContentStream(params))
+					async (params: GenerateContentParameters) => streamed(params, await generateContentStream(restricted(params)))
 
 			)(ai.models.generateContentStream.bind(ai.models))
 
@@ -251,7 +273,8 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 	 * @param input The endpoint the request is addressed to
 	 * @param init The request to dispatch
 	 *
-	 * @returns The response to the request, resumed as many times as the rate quota requires
+	 * @returns The response to the request, resumed as many times as the rate quota requires; a 400 response if the
+	 *          request generates tokens and states no output cap, in which case it never reaches the model
 	 *
 	 * @throws {@link !TypeError TypeError} If the request cannot be dispatched
 	 */
@@ -290,13 +313,23 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 			} else {
 
 				const { tags, body } = label(route, payload);
-				const source = { model, tags };
+				const missing = uncapped(route, payload);
 
-				const response = await paced(model, () => dispatch(url, { ...request, body: JSON.stringify(body) }));
+				if ( missing !== undefined ) {
 
-				return route.kind === "interaction"
-					? await track(response, interacted(source))
-					: await track(response, charged(model, tags, consumed));
+					return refused(model, tags, missing);
+
+				} else {
+
+					const source = { model, tags };
+
+					const response = await paced(model, () => dispatch(url, { ...request, body: JSON.stringify(body) }));
+
+					return route.kind === "interaction"
+						? await track(response, interacted(source))
+						: await track(response, charged(model, tags, consumed));
+
+				}
 
 			}
 
@@ -597,6 +630,100 @@ function named(payload: unknown): Optional<string> {
 }
 
 /**
+ * Identifies the output cap field missing from a request that generates tokens.
+ *
+ * @param route The route the request takes
+ * @param payload The request payload
+ *
+ * @returns The name of the output cap field the request leaves unstated, if it generates content or creates an
+ *          interaction naming a model; undefined if it states its cap, generates no tokens or names an agent
+ */
+function uncapped(route: Route, payload: Record<string, unknown>): Optional<string> {
+
+	if ( route.kind === "model" && Generating.has(route.method) ) {
+
+		return missing(payload["generationConfig"], "maxOutputTokens");
+
+	} else if ( route.kind === "interaction" && isString(payload["model"]) ) {
+
+		return missing(payload["generation_config"], "max_output_tokens");
+
+	} else { // interactions naming an agent are exempt, as the API offers no output cap on them
+
+		return undefined;
+
+	}
+
+
+	function missing(config: unknown, field: string): Optional<string> {
+		return isObject(config) && typeof config[field] === "number" ? undefined : field;
+	}
+
+}
+
+/**
+ * Answers a request stating no output cap on behalf of the API, so that it never reaches the model.
+ *
+ * @param model The model the request targets
+ * @param labels The labels of the request
+ * @param field The output cap field the request leaves unstated
+ *
+ * @returns A 400 response the SDK raises as a bad request error and never retries, naming `model`, `labels` and `field`
+ */
+function refused(model: string, labels: Labels, field: string): Response {
+
+	return Response.json({
+		error: {
+			code: 400,
+			status: "INVALID_ARGUMENT",
+			message: `missing <${field}> output cap for model <${model}> with labels [${listed()}]`
+		}
+	}, { status: 400 });
+
+
+	function listed(): string {
+		return Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(", ");
+	}
+
+}
+
+/**
+ * Fails a content generation request whose function calling loop states no turn limit.
+ *
+ * @param params The request to check
+ *
+ * @returns `params`, unchanged
+ *
+ * @throws {@link !Error Error} If `params` runs a function calling loop and states no `maximumRemoteCalls` turn limit
+ */
+function restricted(params: GenerateContentParameters): GenerateContentParameters {
+
+	const { automaticFunctionCalling: { maximumRemoteCalls } = {} } = params.config ?? {};
+
+	return looping(params) && maximumRemoteCalls === undefined
+		? error(`missing <automaticFunctionCalling.maximumRemoteCalls> turn limit for model <${params.model}>`)
+		: params;
+
+}
+
+/**
+ * States whether the SDK resolves the function calls of a content generation request.
+ *
+ * @param params The request to inspect
+ *
+ * @returns True if `params` declares callable tools and leaves automatic function calling enabled; false otherwise
+ */
+function looping(params: GenerateContentParameters): boolean {
+
+	const { tools = [], automaticFunctionCalling: { disable = false } = {} } = params.config ?? {};
+
+	return !disable && tools.some(tool =>
+		typeof tool === "object" && tool !== null && "callTool" in tool && typeof tool.callTool === "function"
+	);
+
+}
+
+/**
  * Fails a content generation whose function calling loop ran out of turns.
  *
  * The SDK returns the last response of a loop that runs out of turns as it stands, function calls included, so the
@@ -611,16 +738,9 @@ function named(payload: unknown): Optional<string> {
  */
 function bounded(params: GenerateContentParameters, response: GenerateContentResponse): GenerateContentResponse {
 
-	const {
-		tools = [],
-		automaticFunctionCalling: { disable = false, maximumRemoteCalls = MaximumRemoteCalls } = {}
-	} = params.config ?? {};
+	const { automaticFunctionCalling: { maximumRemoteCalls } = {} } = params.config ?? {};
 
-	const looping = !disable && tools.some(tool =>
-		typeof tool === "object" && tool !== null && "callTool" in tool && typeof tool.callTool === "function"
-	);
-
-	return looping && (response.functionCalls?.length ?? 0) > 0
+	return looping(params) && (response.functionCalls?.length ?? 0) > 0
 		? error(`exhausted turn limit <${maximumRemoteCalls}> with pending function calls`)
 		: response;
 
@@ -645,7 +765,7 @@ async function* streamed(
 	chunks: AsyncGenerator<GenerateContentResponse>
 ): AsyncGenerator<GenerateContentResponse> {
 
-	const { automaticFunctionCalling: { maximumRemoteCalls = MaximumRemoteCalls } = {} } = params.config ?? {};
+	const { automaticFunctionCalling: { maximumRemoteCalls = Infinity } = {} } = params.config ?? {};
 
 	let turns = 0; // ;(let) the turns whose function calls the SDK resolved so far
 
@@ -653,7 +773,8 @@ async function* streamed(
 
 		yield chunk;
 
-		// the SDK closes each turn with a user chunk carrying the responses to the calls it resolved
+		// the SDK closes each turn with a user chunk carrying the responses to the calls it resolved; it only runs
+		// turns for requests stating a turn limit, as restricted ensures before the stream opens
 
 		if ( chunk.candidates?.[0]?.content?.role === "user" && ++turns >= maximumRemoteCalls ) {
 			error(`exhausted turn limit <${maximumRemoteCalls}> with pending function calls`);

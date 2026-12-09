@@ -72,7 +72,7 @@ export type ClientTestFixture<C> = {
 	readonly client: (options: { readonly fetch: typeof fetch, readonly labels?: Lazy<Labels> }) => C
 
 	/**
-	 * Issues a request through a client.
+	 * Issues a request stating an output cap through a client.
 	 *
 	 * @param client The client to issue the request through
 	 * @param labels The labels the request states for itself, in the form its provider takes them
@@ -82,7 +82,7 @@ export type ClientTestFixture<C> = {
 	readonly generate: (client: C, labels?: Labels) => Promise<unknown>
 
 	/**
-	 * Issues a streamed request through a client.
+	 * Issues a streamed request stating an output cap through a client.
 	 *
 	 * @param client The client to issue the request through
 	 *
@@ -91,14 +91,24 @@ export type ClientTestFixture<C> = {
 	readonly stream: (client: C) => Promise<AsyncIterable<unknown>>
 
 	/**
-	 * Runs a function calling loop through a client, with a tool the SDK resolves calls of.
+	 * Issues a request stating no output cap through a client.
+	 *
+	 * @param client The client to issue the request through
+	 * @param stream Whether the request is streamed
+	 *
+	 * @returns A promise settling once the response is complete, streamed responses included
+	 */
+	readonly uncapped: (client: C, stream: boolean) => Promise<unknown>
+
+	/**
+	 * Runs a function calling loop stating an output cap through a client, with a tool whose calls the SDK resolves.
 	 *
 	 * @param client The client to run the loop through
-	 * @param options The turn limit of the loop, and whether its requests are streamed
+	 * @param options The turn limit of the loop, undefined to state none, and whether its requests are streamed
 	 *
 	 * @returns A promise settling once the loop is complete, streamed responses included
 	 */
-	readonly loop: (client: C, options: { readonly limit: number, readonly stream: boolean }) => Promise<unknown>
+	readonly loop: (client: C, options: { readonly limit?: number, readonly stream: boolean }) => Promise<unknown>
 
 	/**
 	 * Creates the response to a request, stating its usage.
@@ -147,6 +157,10 @@ export function testClient<C>(fixture: ClientTestFixture<C>): void {
 
 	const { model } = fixture;
 	const usage: Usage = { input: 10, output: 5, reasoning: 3 };
+	const modes: readonly { readonly mode: string, readonly stream: boolean }[] = [
+		{ mode: "plain", stream: false },
+		{ mode: "streamed", stream: true }
+	];
 
 	const sink = vi.fn<Sink>();
 
@@ -190,6 +204,43 @@ export function testClient<C>(fixture: ClientTestFixture<C>): void {
 		sink.mockReset();
 	});
 
+
+	describe("spend bounds", () => {
+
+		it.each(modes)("refuses a $mode request stating no output cap before reaching the model", async ({ stream }) => {
+
+			const fetch = transport(() => fixture.generation(usage));
+
+			await expect(fixture.uncapped(fixture.client({ fetch }), stream)).rejects.toThrow(model);
+
+			expect(fetch).not.toHaveBeenCalled();
+
+		});
+
+		it.each(modes)("refuses a $mode loop stating no turn limit before reaching the model", async ({ stream }) => {
+
+			const fetch = transport(() => fixture.generation(usage));
+
+			await expect(fixture.loop(fixture.client({ fetch }), { stream })).rejects.toThrow(Error);
+
+			expect(fetch).not.toHaveBeenCalled();
+
+		});
+
+		it.each(modes)("runs every turn of a $mode loop stating both bounds", async ({ stream }) => {
+
+			const fetch = transport(
+				() => fixture.calling(stream),
+				() => stream ? fixture.chunks(usage) : fixture.generation(usage)
+			);
+
+			await fixture.loop(fixture.client({ fetch }), { limit: 2, stream });
+
+			expect(fetch).toHaveBeenCalledTimes(2);
+
+		});
+
+	});
 
 	describe("rate quotas", () => {
 
@@ -293,10 +344,7 @@ export function testClient<C>(fixture: ClientTestFixture<C>): void {
 
 	describe("function calling", () => {
 
-		it.each([
-			{ mode: "plain", stream: false },
-			{ mode: "streamed", stream: true }
-		])("fails a $mode loop running out of turns with calls still pending", async ({ stream }) => {
+		it.each(modes)("fails a $mode loop running out of turns with calls still pending", async ({ stream }) => {
 
 			const fetch = transport(() => fixture.calling(stream));
 

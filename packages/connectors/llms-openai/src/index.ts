@@ -18,8 +18,9 @@
  * OpenAI model connectors.
  *
  * Connects AI jobs to OpenAI models, ready to work alongside any other task in a pipeline. Long runs proceed reliably
- * to completion, and every result a job receives from a model can be trusted as complete. The cost of each request is
- * logged under the labels of the job issuing it, so any spike can be traced back to its source.
+ * to completion, and every result a job receives from a model can be trusted as complete. A model request stating no
+ * limit on its spend is refused before it costs anything, so no job can run up an open-ended bill. The cost of each
+ * request is logged under the labels of the job issuing it, so any spike can be traced back to its source.
  *
  * Stands in for the OpenAI Node API Library, re-exporting its whole surface, default export included: import SDK values
  * and types from here rather than from `openai`, so they always match the client without a direct SDK dependency.
@@ -74,11 +75,6 @@ export { default } from "openai";
  */
 const Exhausted = "insufficient_quota";
 
-/**
- * The turn limit the SDK tool runner applies to a run stating none.
- */
-const MaximumChatCompletions = 10;
-
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -117,8 +113,17 @@ const MaximumChatCompletions = 10;
  * Retrying is left to the SDK for everything but the rate quota, so `maxRetries` still governs recovery from network
  * failures and server errors exactly as it does on a client created directly through the SDK constructor.
  *
- * The SDK tool runner of `chat.completions.runTools` resolves tool calls over up to `maxChatCompletions` turns, or the
- * SDK default of 10. A run fails with an {@link !Error Error} if the turn limit runs out while the model still requests
+ * A request is refused unless it states every limit on its spend, as no default fits every task. A response request
+ * must state `max_output_tokens`, a chat completion request either `max_completion_tokens` or `max_tokens`, and a
+ * legacy completion request `max_tokens`. A request stating no output cap fails with a 400 error naming the model, the
+ * labels and the missing field. The error is a `BadRequestError` the SDK never retries. A `chat.completions.runTools`
+ * call must also state `maxChatCompletions` in its runner options, or it throws an {@link !Error Error}. Both checks
+ * run before anything reaches the model, and a request stating its bounds is issued exactly as the SDK issues it.
+ * Requests generating no tokens, such as embeddings and moderations, need no output cap. Requests submitted through a
+ * batch job are issued unchecked, so the caller must bound their output by other means.
+ *
+ * The SDK tool runner of `chat.completions.runTools` resolves tool calls for at most the `maxChatCompletions` turns the
+ * run states. A run fails with an {@link !Error Error} if the turn limit runs out while the model still requests
  * tool calls, so a generation cut short is never returned as complete. A run forcing a single function call through
  * `tool_choice` still ends after that call, as the SDK intends, and a caller's `afterCompletion` keeps running.
  *
@@ -137,7 +142,8 @@ const MaximumChatCompletions = 10;
  * > [!WARNING]
  * >
  * > A client authenticated with X.509 workload identity credentials is served by the SDK transport alone: its requests
- * > are neither paced nor logged, and carry no labels beyond the `metadata` each request states for itself.
+ * > are neither paced nor logged, and carry no labels beyond the `metadata` each request states for itself. They are
+ * > not refused for stating no output cap either, so bound their spend by other means.
  *
  * @see [Rate limits][rate-limits]
  * @see [API error codes][error-codes]
@@ -172,10 +178,13 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 	// ;(cast) a single wrapper cannot implement the overloads of runTools, which it forwards unchanged
 
-	completions.runTools = ((body: Parameters<typeof runTools>[0], options?: RunnerOptions) => runTools(body, {
-		...options,
-		afterCompletion: bounded(body, options)
-	})) as typeof completions.runTools;
+	completions.runTools = ((body: Parameters<typeof runTools>[0], options?: RunnerOptions) => {
+
+		const checked = restricted(body, options);
+
+		return runTools(body, { ...checked, afterCompletion: bounded(body, checked) });
+
+	}) as typeof completions.runTools;
 
 	return client;
 
@@ -188,7 +197,8 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	 * @param input The endpoint the request is addressed to
 	 * @param init The request to dispatch
 	 *
-	 * @returns The response to `init`, resumed as many times as the rate quota requires
+	 * @returns The response to `init`, resumed as many times as the rate quota requires; a 400 response if the request
+	 *          generates tokens and states no output cap, in which case it never reaches the model
 	 *
 	 * @throws {@link !TypeError TypeError} If the request cannot be dispatched
 	 */
@@ -203,22 +213,31 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 		} else {
 
 			const { tags, request, withhold } = label(input, init);
+			const missing = uncapped(input, init);
 
-			const quota = quotas(model);
+			if ( missing !== undefined ) {
 
-			const response = await quota.submit(async (): Promise<Response> => {
+				return refused(model, tags, missing);
 
-				const response = await dispatch(input, request);
+			} else {
 
-				quota.limit(advertised(response.headers));
+				const quota = quotas(model);
 
-				const delay = await limited(response);
+				const response = await quota.submit(async (): Promise<Response> => {
 
-				return delay === undefined ? response : error(new Limited(delay));
+					const response = await dispatch(input, request);
 
-			});
+					quota.limit(advertised(response.headers));
 
-			return await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
+					const delay = await limited(response);
+
+					return delay === undefined ? response : error(new Limited(delay));
+
+				});
+
+				return await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
+
+			}
 
 		}
 
@@ -397,6 +416,29 @@ export function embedding(response: OpenAI.CreateEmbeddingResponse): Vector {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * Fails a tool runner run that states no turn limit.
+ *
+ * @param body The parameters of the run
+ * @param options The runner options of the run
+ *
+ * @returns `options`, unchanged
+ *
+ * @throws {@link !Error Error} If `options` state no `maxChatCompletions` turn limit
+ */
+function restricted(
+	{ model }: Parameters<OpenAI["chat"]["completions"]["runTools"]>[0],
+	options: RunnerOptions = {}
+): RunnerOptions & { readonly maxChatCompletions: number } {
+
+	const { maxChatCompletions } = options;
+
+	return maxChatCompletions === undefined
+		? error(`missing <maxChatCompletions> turn limit for model <${model}>`)
+		: { ...options, maxChatCompletions };
+
+}
+
+/**
  * Fails a tool runner run whose turn limit ran out with tool calls still pending.
  *
  * @param body The parameters of the run
@@ -408,7 +450,7 @@ export function embedding(response: OpenAI.CreateEmbeddingResponse): Vector {
  */
 function bounded(
 	{ messages, tool_choice }: Parameters<OpenAI["chat"]["completions"]["runTools"]>[0],
-	{ afterCompletion, maxChatCompletions = MaximumChatCompletions }: RunnerOptions = {}
+	{ afterCompletion, maxChatCompletions }: RunnerOptions & { readonly maxChatCompletions: number }
 ): NonNullable<RunnerOptions["afterCompletion"]> {
 
 	const forced = isObject(tool_choice) && tool_choice.type === "function";
@@ -459,6 +501,73 @@ function target(init?: RequestInit): Optional<string> {
 
 		return undefined;
 
+	}
+
+}
+
+/**
+ * Identifies the output cap field missing from a request that generates tokens.
+ *
+ * @param input The endpoint the request is addressed to
+ * @param init The request to inspect
+ *
+ * @returns The name of the output cap field the request leaves unstated, if it asks for a response, a chat completion
+ *          or a legacy completion; undefined if it states its cap or generates no tokens
+ */
+function uncapped(input: string | URL | Request, init?: RequestInit): Optional<string> {
+
+	const path = new URL(input instanceof Request ? input.url : input).pathname;
+	const body = init?.body;
+	const payload: unknown = isString(body) ? safe(() => JSON.parse(body)) : undefined;
+
+	if ( path.endsWith("/responses") ) {
+
+		return capped("max_output_tokens") ? undefined : "max_output_tokens";
+
+	} else if ( path.endsWith("/chat/completions") ) {
+
+		return capped("max_completion_tokens") || capped("max_tokens") ? undefined : "max_completion_tokens";
+
+	} else if ( path.endsWith("/completions") ) {
+
+		return capped("max_tokens") ? undefined : "max_tokens";
+
+	} else {
+
+		return undefined;
+
+	}
+
+
+	function capped(field: string): boolean {
+		return isObject(payload) && typeof payload[field] === "number";
+	}
+
+}
+
+/**
+ * Answers a request stating no output cap on behalf of the API, so that it never reaches the model.
+ *
+ * @param model The model the request targets
+ * @param labels The labels of the request
+ * @param field The output cap field the request leaves unstated
+ *
+ * @returns A 400 response the SDK raises as a `BadRequestError` and never retries, naming `model`, `labels` and `field`
+ */
+function refused(model: string, labels: Labels, field: string): Response {
+
+	return Response.json({
+		error: {
+			type: "invalid_request_error",
+			code: null,
+			param: field,
+			message: `missing <${field}> output cap for model <${model}> with labels [${listed()}]`
+		}
+	}, { status: 400 });
+
+
+	function listed(): string {
+		return Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(", ");
 	}
 
 }

@@ -14,8 +14,11 @@
  * limitations under the License.
  */
 
+import type { Lazy } from "@grafctory/core";
+import type { Labels, Usage } from "@grafctory/llms/labels";
+import { testClient } from "@grafctory/llms-suite";
 import * as sdk from "openai";
-import { type OpenAI, OpenAIError, RateLimitError, toFile } from "openai";
+import { BadRequestError, type OpenAI, OpenAIError, RateLimitError, toFile } from "openai";
 import type { RunnerOptions } from "openai/lib/AbstractChatCompletionRunner";
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,6 +88,8 @@ function completion({
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 describe("createOpenAI", () => {
+
+	const messages: OpenAI.ChatCompletionMessageParam[] = [{ role: "user", content: "query" }];
 
 	const usage = {
 		prompt_tokens: 10,
@@ -194,8 +199,8 @@ describe("createOpenAI", () => {
 	/**
 	 * Creates a client issuing its requests through the given transport, with SDK retries disabled.
 	 */
-	function client(dispatch: typeof fetch) {
-		return createOpenAI({ apiKey: "test", maxRetries: 0, fetch: dispatch });
+	function client(dispatch: typeof fetch, labels?: Lazy<Labels>) {
+		return createOpenAI({ apiKey: "test", maxRetries: 0, fetch: dispatch, ...(labels ? { labels } : {}) });
 	}
 
 	/**
@@ -204,6 +209,7 @@ describe("createOpenAI", () => {
 	function chat(dispatch: typeof fetch) {
 		return client(dispatch).chat.completions.create({
 			model: "gpt-test",
+			max_completion_tokens: 256,
 			messages: [{ role: "user", content: "query" }]
 		});
 	}
@@ -227,15 +233,6 @@ describe("createOpenAI", () => {
 	});
 
 	describe("quota recovery", () => {
-
-		it("issues requests through the supplied transport", async () => {
-
-			const dispatch = transport();
-
-			expect(text(await chat(dispatch))).toBe("prose");
-			expect(dispatch).toHaveBeenCalledTimes(1);
-
-		});
 
 		it.each<{ readonly label: string, readonly headers: Record<string, string> }>([
 			{ label: "after the advertised delay in seconds", headers: { "retry-after": "0.01" } },
@@ -316,198 +313,93 @@ describe("createOpenAI", () => {
 
 	});
 
-	describe("labels", () => {
+	describe("spend bounds", () => {
 
-		/**
-		 * Lists the payloads of the requests issued through the given transport.
-		 */
-		function payloads(dispatch: ReturnType<typeof transport>) {
-			return dispatch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
-		}
-
-		it("attaches labels as metadata to stored chat completion requests", async () => {
-
-			const dispatch = transport();
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels: { job: "load" } }).chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				store: true
-			});
-
-			expect(payloads(dispatch)).toEqual([expect.objectContaining({ metadata: { job: "load" } })]);
-
-		});
-
-		it("leaves chat completion requests not stored as they stand", async () => {
-
-			const dispatch = transport();
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels: { job: "load" } }).chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }]
-			});
-
-			expect(payloads(dispatch)).toEqual([expect.not.objectContaining({ metadata: expect.anything() })]);
-
-		});
-
-		it("attaches labels as metadata to response requests", async () => {
-
-			const dispatch = transport(Response.json(answer()));
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels: { job: "load" } }).responses.create({
-				model: "gpt-test",
-				input: "query"
-			});
-
-			expect(payloads(dispatch)).toEqual([expect.objectContaining({ metadata: { job: "load" } })]);
-
-		});
-
-		it("computes labels on each request", async () => {
+		it.each<{
+			readonly label: string
+			readonly field: string
+			readonly issue: (openai: OpenAI) => Promise<unknown>
+		}>([
+			{
+				label: "response",
+				field: "max_output_tokens",
+				issue: openai => openai.responses.create({ model: "gpt-test", input: "query" })
+			},
+			{
+				label: "chat completion",
+				field: "max_completion_tokens",
+				issue: openai => openai.chat.completions.create({ model: "gpt-test", messages })
+			},
+			{
+				label: "legacy completion",
+				field: "max_tokens",
+				issue: openai => openai.completions.create({ model: "gpt-test", prompt: "query" })
+			}
+		])("refuses a $label request stating no output cap with a BadRequestError naming $field", async ({
+			field, issue
+		}) => {
 
 			const dispatch = transport();
 
-			const labels = vi.fn<() => Record<string, string>>()
-				.mockReturnValueOnce({ job: "one" })
-				.mockReturnValueOnce({ job: "two" });
+			const request = issue(createOpenAI({ apiKey: "test", maxRetries: 2, fetch: dispatch }));
 
-			const openai = createOpenAI({ apiKey: "test", fetch: dispatch, labels });
+			await expect(request).rejects.toThrow(BadRequestError);
+			await expect(request).rejects.toThrow(field);
 
-			await openai.chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				store: true
-			});
-
-			await openai.chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				store: true
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ job: "one" }, { job: "two" }]);
+			expect(dispatch).not.toHaveBeenCalled();
 
 		});
 
-		it("lets the metadata of the request win on shared keys", async () => {
+		it("names the model and the labels of a request refused for stating no output cap", async () => {
 
 			const dispatch = transport();
 
-			await createOpenAI({
-				apiKey: "test",
-				fetch: dispatch,
-				labels: { job: "load", team: "data" }
-			}).chat.completions.create({
-				model: "gpt-test",
-				messages: [{ role: "user", content: "query" }],
-				metadata: { job: "probe" },
-				store: true
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ job: "probe", team: "data" }]);
-
-		});
-
-		it("attaches client labels within the API limits as they stand", async () => {
-
-			const dispatch = transport();
-
-			await createOpenAI({
-				apiKey: "test",
-				fetch: dispatch,
-				labels: { trace: "/events/coimbra-university" }
-			}).responses.create({
-				model: "gpt-test",
-				input: "query"
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ trace: "/events/coimbra-university" }]);
-
-		});
-
-		it("clips client label keys to 64 characters and values to 512", async () => {
-
-			const dispatch = transport();
-
-			await createOpenAI({
-				apiKey: "test",
-				fetch: dispatch,
-				labels: { ["k".repeat(100)]: "v".repeat(1000) }
-			}).responses.create({
-				model: "gpt-test",
-				input: "query"
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ ["k".repeat(64)]: "v".repeat(512) }]);
-
-		});
-
-		it("keeps the first 16 client labels", async () => {
-
-			const dispatch = transport();
-
-			const labels = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`k${index}`, "v"]));
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels }).responses.create({
-				model: "gpt-test",
-				input: "query"
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => Object.keys(metadata))).toEqual([
-				Array.from({ length: 16 }, (_, index) => `k${index}`)
-			]);
-
-		});
-
-		it("clips the metadata of the request to the API limits", async () => {
-
-			const dispatch = transport();
-
-			await createOpenAI({ apiKey: "test", fetch: dispatch }).responses.create({
+			const request = client(dispatch, { job: "load" }).responses.create({
 				model: "gpt-test",
 				input: "query",
-				metadata: { Pipe: "/Events/Coimbra-University", ["k".repeat(100)]: "v".repeat(1000) }
+				metadata: { team: "data" }
 			});
 
-			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{
-				Pipe: "/Events/Coimbra-University",
-				["k".repeat(64)]: "v".repeat(512)
-			}]);
+			const message = await request.then(() => "", (e: unknown) => String(e));
+
+			expect(message).toMatch(/gpt-test/);
+			expect(message).toMatch(/labels \[team=data, job=load\]/);
 
 		});
 
-		it("keeps the metadata of the request ahead of the client labels within the 16 entry limit", async () => {
+		it.each<{
+			readonly label: string
+			readonly issue: (openai: OpenAI) => Promise<unknown>
+		}>([
+			{
+				label: "chat completion stating max_completion_tokens",
+				issue: openai => openai.chat.completions.create({ model: "gpt-test", messages, max_completion_tokens: 256 })
+			},
+			{
+				label: "chat completion stating max_tokens",
+				issue: openai => openai.chat.completions.create({ model: "gpt-test", messages, max_tokens: 256 })
+			},
+			{
+				label: "legacy completion stating max_tokens",
+				issue: openai => openai.completions.create({ model: "gpt-test", prompt: "query", max_tokens: 256 })
+			}
+		])("lets a $label through", async ({ issue }) => {
 
 			const dispatch = transport();
 
-			const labels = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`k${index}`, "v"]));
-			const metadata = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`r${index}`, "v"]));
+			await issue(client(dispatch));
 
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels }).responses.create({
-				model: "gpt-test",
-				input: "query",
-				metadata
-			});
-
-			expect(payloads(dispatch).map(({ metadata }) => Object.keys(metadata))).toEqual([[
-				...Array.from({ length: 10 }, (_, index) => `r${index}`),
-				...Array.from({ length: 6 }, (_, index) => `k${index}`)
-			]]);
+			expect(dispatch).toHaveBeenCalledTimes(1);
 
 		});
 
-		it("leaves requests to other endpoints without metadata", async () => {
+		it("lets an embedding through with no output cap", async () => {
 
 			const dispatch = transport(Response.json(embedded()));
 
-			await createOpenAI({ apiKey: "test", fetch: dispatch, labels: { job: "load" } }).embeddings.create({
-				model: "embedding-test",
-				input: "query"
-			});
+			await client(dispatch).embeddings.create({ model: "embedding-test", input: "query" });
 
-			expect(payloads(dispatch)).toEqual([expect.not.objectContaining({ metadata: expect.anything() })]);
+			expect(dispatch).toHaveBeenCalledTimes(1);
 
 		});
 
@@ -547,6 +439,7 @@ describe("createOpenAI", () => {
 			return client(dispatch).chat.completions.runTools({
 				model: "gpt-test",
 				stream: false,
+				max_completion_tokens: 256,
 				messages: [{ role: "user", content: "query" }],
 				...(tool_choice === undefined ? {} : { tool_choice }),
 				tools: [{
@@ -559,7 +452,7 @@ describe("createOpenAI", () => {
 						parse: JSON.parse
 					}
 				}]
-			}, options);
+			}, { maxChatCompletions: 10, ...options });
 
 		}
 
@@ -576,23 +469,13 @@ describe("createOpenAI", () => {
 
 		});
 
-		it("fails once the stated turn limit runs out with tool calls still pending", async () => {
+		it("throws on a run stating no turn limit before reaching the model, naming the missing option", async () => {
 
-			const dispatch = transport(...Array.from({ length: 3 }, () => Response.json(calling())));
+			const dispatch = transport();
 
-			await expect(run(dispatch, { maxChatCompletions: 2 }).finalContent()).rejects.toThrow(/2/);
+			expect(() => run(dispatch, { maxChatCompletions: undefined })).toThrow(/maxChatCompletions/);
 
-			expect(dispatch).toHaveBeenCalledTimes(2);
-
-		});
-
-		it("fails once the default turn limit runs out with tool calls still pending", async () => {
-
-			const dispatch = transport(...Array.from({ length: 11 }, () => Response.json(calling())));
-
-			await expect(run(dispatch).finalContent()).rejects.toThrow(/10/);
-
-			expect(dispatch).toHaveBeenCalledTimes(10);
+			expect(dispatch).not.toHaveBeenCalled();
 
 		});
 
@@ -629,6 +512,7 @@ describe("createOpenAI", () => {
 
 			const chunks = await client(dispatch).chat.completions.create({
 				model: "gpt-test",
+				max_completion_tokens: 256,
 				messages: [{ role: "user", content: "query" }],
 				stream: true
 			});
@@ -646,6 +530,7 @@ describe("createOpenAI", () => {
 
 			const chunks = await client(dispatch).chat.completions.create({
 				model: "gpt-test",
+				max_completion_tokens: 256,
 				messages: [{ role: "user", content: "query" }],
 				stream: true,
 				stream_options: { include_usage: true }
@@ -688,12 +573,9 @@ describe("createOpenAI", () => {
 
 			const dispatch = transport(Response.json({ ...completion(), usage }));
 
-			await createOpenAI({
-				apiKey: "test",
-				fetch: dispatch,
-				labels: { ["k".repeat(100)]: "/events/coimbra-university" }
-			}).chat.completions.create({
+			await client(dispatch, { ["k".repeat(100)]: "/events/coimbra-university" }).chat.completions.create({
 				model: "gpt-test",
+				max_completion_tokens: 256,
 				messages: [{ role: "user", content: "query" }],
 				metadata: { Pipe: "v".repeat(1000) },
 				store: true
@@ -709,7 +591,7 @@ describe("createOpenAI", () => {
 
 			const dispatch = transport(Response.json(answer()));
 
-			await client(dispatch).responses.create({ model: "gpt-test", input: "query" });
+			await client(dispatch).responses.create({ model: "gpt-test", max_output_tokens: 256, input: "query" });
 
 			expect(usages()).toEqual([{ model: "gpt-test", labels: {}, input: 10, output: 5, reasoning: 3 }]);
 
@@ -731,6 +613,7 @@ describe("createOpenAI", () => {
 
 			await collect(await client(dispatch).responses.create({
 				model: "gpt-test",
+				max_output_tokens: 256,
 				input: "query",
 				stream: true
 			}));
@@ -738,6 +621,309 @@ describe("createOpenAI", () => {
 			expect(usages()).toEqual([{ model: "gpt-test", labels: {}, input: 10, output: 5, reasoning: 3 }]);
 
 		});
+
+	});
+
+	describe("labels", () => {
+
+		/**
+		 * Lists the payloads of the requests issued through the given transport.
+		 */
+		function payloads(dispatch: ReturnType<typeof transport>) {
+			return dispatch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+		}
+
+		/**
+		 * Submits a response request through a new client, returning the metadata submitted on the wire.
+		 */
+		async function respond(labels: Lazy<Labels>, metadata?: Labels) {
+
+			const dispatch = transport(Response.json(answer()));
+
+			await client(dispatch, labels).responses.create({
+				model: "gpt-test",
+				max_output_tokens: 256,
+				input: "query",
+				...(metadata ? { metadata } : {})
+			});
+
+			return payloads(dispatch).map(({ metadata }) => metadata);
+
+		}
+
+		it("attaches labels as metadata to stored chat completion requests", async () => {
+
+			const dispatch = transport();
+
+			await client(dispatch, { job: "load" }).chat.completions.create({
+				model: "gpt-test",
+				max_completion_tokens: 256,
+				messages,
+				store: true
+			});
+
+			expect(payloads(dispatch)).toEqual([expect.objectContaining({ metadata: { job: "load" } })]);
+
+		});
+
+		it("leaves chat completion requests not stored as they stand", async () => {
+
+			const dispatch = transport();
+
+			await client(dispatch, { job: "load" }).chat.completions.create({
+				model: "gpt-test",
+				max_completion_tokens: 256,
+				messages
+			});
+
+			expect(payloads(dispatch)).toEqual([expect.not.objectContaining({ metadata: expect.anything() })]);
+
+		});
+
+		it("attaches labels as metadata to response requests", async () => {
+
+			expect(await respond({ job: "load" })).toEqual([{ job: "load" }]);
+
+		});
+
+		it("computes labels on each request", async () => {
+
+			const dispatch = transport();
+
+			const labels = vi.fn<() => Labels>()
+				.mockReturnValueOnce({ job: "one" })
+				.mockReturnValueOnce({ job: "two" });
+
+			const openai = client(dispatch, labels);
+
+			await openai.chat.completions.create({ model: "gpt-test", max_completion_tokens: 256, messages, store: true });
+			await openai.chat.completions.create({ model: "gpt-test", max_completion_tokens: 256, messages, store: true });
+
+			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ job: "one" }, { job: "two" }]);
+
+		});
+
+		it("lets the metadata of the request win on shared keys", async () => {
+
+			const dispatch = transport();
+
+			await client(dispatch, { job: "load", team: "data" }).chat.completions.create({
+				model: "gpt-test",
+				max_completion_tokens: 256,
+				messages,
+				metadata: { job: "probe" },
+				store: true
+			});
+
+			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ job: "probe", team: "data" }]);
+
+		});
+
+		it("attaches client labels within the API limits as they stand", async () => {
+
+			expect(await respond({ trace: "/events/coimbra-university" }))
+				.toEqual([{ trace: "/events/coimbra-university" }]);
+
+		});
+
+		it("clips client label keys to 64 characters and values to 512", async () => {
+
+			expect(await respond({ ["k".repeat(100)]: "v".repeat(1000) }))
+				.toEqual([{ ["k".repeat(64)]: "v".repeat(512) }]);
+
+		});
+
+		it("keeps the first 16 client labels", async () => {
+
+			const labels = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`k${index}`, "v"]));
+
+			expect((await respond(labels)).map(metadata => Object.keys(metadata))).toEqual([
+				Array.from({ length: 16 }, (_, index) => `k${index}`)
+			]);
+
+		});
+
+		it("clips the metadata of the request to the API limits", async () => {
+
+			expect(await respond({}, {
+				Pipe: "/Events/Coimbra-University",
+				["k".repeat(100)]: "v".repeat(1000)
+			})).toEqual([{
+				Pipe: "/Events/Coimbra-University",
+				["k".repeat(64)]: "v".repeat(512)
+			}]);
+
+		});
+
+		it("keeps the metadata of the request ahead of the client labels within the 16 entry limit", async () => {
+
+			const labels = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`k${index}`, "v"]));
+			const metadata = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`r${index}`, "v"]));
+
+			expect((await respond(labels, metadata)).map(metadata => Object.keys(metadata))).toEqual([[
+				...Array.from({ length: 10 }, (_, index) => `r${index}`),
+				...Array.from({ length: 6 }, (_, index) => `k${index}`)
+			]]);
+
+		});
+
+		it("leaves requests to other endpoints without metadata", async () => {
+
+			const dispatch = transport(Response.json(embedded()));
+
+			await client(dispatch, { job: "load" }).embeddings.create({ model: "embedding-test", input: "query" });
+
+			expect(payloads(dispatch)).toEqual([expect.not.objectContaining({ metadata: expect.anything() })]);
+
+		});
+
+	});
+
+});
+
+describe("conformance", () => {
+
+	const model = "gpt-test";
+
+	const cap = 256;
+
+	// ;(cast) the literal type selects the function tool call variant of the SDK types
+
+	const call = { id: "call", type: "function", function: { name: "lookup", arguments: "{}" } } as const;
+
+	/**
+	 * States a usage in the form of the usage of a chat completion.
+	 */
+	function consumed({ input, output, reasoning }: Usage) {
+		return {
+			prompt_tokens: input,
+			completion_tokens: output,
+			total_tokens: input+output,
+			completion_tokens_details: { reasoning_tokens: reasoning }
+		};
+	}
+
+	/**
+	 * Creates a chat completion chunk carrying the given delta.
+	 */
+	function chunk(delta: object, finish_reason: null | string = null) {
+		return {
+			id: "test", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta, finish_reason }]
+		};
+	}
+
+	/**
+	 * Creates a server-sent event stream carrying the given payloads, closed as the API closes it.
+	 */
+	function events(...payloads: readonly unknown[]) {
+		const lines = [...payloads.map(payload => `data: ${JSON.stringify(payload)}\n\n`), "data: [DONE]\n\n"];
+
+		return new Response(lines.join(""), { headers: { "content-type": "text/event-stream" } });
+	}
+
+
+	testClient<OpenAI>({
+
+		model,
+
+		client: ({ fetch, labels }) => createOpenAI({ apiKey: "test", maxRetries: 0, fetch, ...(labels ? { labels } : {}) }),
+
+		generate: (client, labels) => client.chat.completions.create({
+			model,
+			messages: [{ role: "user", content: "query" }],
+			max_completion_tokens: cap,
+			...(labels ? { metadata: { ...labels } } : {})
+		}),
+
+		stream: client => client.chat.completions.create({
+			model, messages: [{ role: "user", content: "query" }], max_completion_tokens: cap, stream: true
+		}),
+
+		uncapped: async (client, stream) => {
+
+			const messages: OpenAI.ChatCompletionMessageParam[] = [{ role: "user", content: "query" }];
+
+			if ( stream ) {
+
+				for await (const _ of await client.chat.completions.create({ model, messages, stream })) { // ;(loop) drains the stream
+				}
+
+				return undefined;
+
+			} else {
+
+				return client.chat.completions.create({ model, messages });
+
+			}
+
+		},
+
+		loop: async (client, { limit, stream }) => {
+
+			// ;(cast) literal roles and tool types select the runTools overloads of the SDK
+
+			const body = {
+				model,
+				messages: [{ role: "user" as const, content: "query" }],
+				max_completion_tokens: cap,
+				tools: [{
+					type: "function" as const,
+					function: {
+						name: "lookup", description: "", parameters: {}, function: async () => "result", parse: JSON.parse
+					}
+				}]
+			};
+
+			const options = limit === undefined ? {} : { maxChatCompletions: limit };
+
+			const runner = stream
+				? client.chat.completions.runTools({ ...body, stream: true }, options)
+				: client.chat.completions.runTools({ ...body, stream: false }, options);
+
+			await runner.done();
+
+		},
+
+		generation: usage => Response.json({
+			id: "test",
+			object: "chat.completion",
+			created: 0,
+			model,
+			choices: [{
+				index: 0,
+				finish_reason: "stop",
+				logprobs: null,
+				message: { role: "assistant", content: "prose", refusal: null }
+			}],
+			usage: consumed(usage)
+		}),
+
+		chunks: usage => events(
+			chunk({ role: "assistant", content: "pro" }),
+			chunk({ content: "se" }, "stop"),
+			{ ...chunk({}), choices: [], usage: consumed(usage) }
+		),
+
+		calling: stream => stream
+			? events(chunk({ role: "assistant", tool_calls: [{ index: 0, ...call }] }, "tool_calls"))
+			: Response.json({
+				id: "test",
+				object: "chat.completion",
+				created: 0,
+				model,
+				choices: [{
+					index: 0,
+					finish_reason: "tool_calls",
+					logprobs: null,
+					message: { role: "assistant", content: null, refusal: null, tool_calls: [call] }
+				}]
+			}),
+
+		limited: delay => Response.json({ error: { code: "rate_limit_exceeded" } }, {
+			status: 429, headers: { "retry-after-ms": `${delay}` }
+		}),
+
+		unavailable: () => Response.json({ error: { code: "server_error" } }, { status: 503 })
 
 	});
 

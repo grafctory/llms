@@ -60,6 +60,10 @@ SDK quirks without the consumer knowing about them. Every provider package there
 - **Fix, never redesign**: the client only fixes bugs, inconsistencies, gaps and other glitches of the API and the SDK;
   it never modifies or extends a behaviour the SDK provides as designed, even where another design looks preferable,
   so a consumer switching from the vendor client sees the same behaviour, less its defects
+- **Spend constraints**: the one deliberate departure from fix-only, kept as a safety net rather than a redesign. The
+  client refuses a request that leaves its spend unbounded before it reaches the model, such as one stating no output
+  cap or a tool loop stating no turn limit. It never fills in a limit of its own. A request stating its bounds behaves
+  exactly as on the vendor client. Every refusal and exemption is documented on the client
 - **Same checks everywhere**: the guarantees a client adds hold for every model it reaches, whichever provider and SDK
   surface serve it, and the same test cases verify them across all of them, so a model is never left with weaker
   guarantees because it is served differently
