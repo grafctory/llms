@@ -294,42 +294,56 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 
 		} else {
 
-			const request = input instanceof Request ? {
+			return await governed(url, route, input instanceof Request ? {
 				method: input.method,
 				headers: input.headers,
 				signal: input.signal,
 				body: await input.text(),
 				...init
-			} : init ?? {};
+			} : init ?? {});
 
-			const text = request.body;
-			const payload = isString(text) ? safe(() => JSON.parse(text)) : undefined;
-			const model = route.kind === "interaction" ? named(payload) : route.model;
+		}
 
-			if ( model === undefined || !isObject(payload) ) { // nothing to pace against
+	}
 
-				return await dispatch(url, request);
+	/**
+	 * Dispatches a request that targets a model or opens an interaction, under the rate quota of the model it names.
+	 *
+	 * Its token usage is logged under the client labels merged with the request ones (see {@link label}).
+	 *
+	 * @param url The endpoint the request is addressed to
+	 * @param route The route the request takes
+	 * @param request The request to dispatch, its body read in full
+	 *
+	 * @returns The response to `request`, resumed as many times as the rate quota requires; a 400 response if the
+	 *          request generates tokens and states no output cap, in which case it never reaches the model
+	 */
+	async function governed(url: string, route: Exclude<Route, { readonly kind: "poll" }>, request: RequestInit): Promise<Response> {
+
+		const text = request.body;
+		const payload: unknown = isString(text) ? safe(() => JSON.parse(text)) : undefined;
+		const model = route.kind === "interaction" ? named(payload) : route.model;
+
+		if ( model === undefined || !isObject(payload) ) { // nothing to pace against
+
+			return await dispatch(url, request);
+
+		} else {
+
+			const { tags, body } = label(route, payload);
+			const missing = uncapped(route, payload);
+
+			if ( missing !== undefined ) {
+
+				return refused(model, tags, missing);
 
 			} else {
 
-				const { tags, body } = label(route, payload);
-				const missing = uncapped(route, payload);
+				const response = await paced(model, () => dispatch(url, { ...request, body: JSON.stringify(body) }));
 
-				if ( missing !== undefined ) {
-
-					return refused(model, tags, missing);
-
-				} else {
-
-					const source = { model, tags };
-
-					const response = await paced(model, () => dispatch(url, { ...request, body: JSON.stringify(body) }));
-
-					return route.kind === "interaction"
-						? await track(response, interacted(source))
-						: await track(response, charged(model, tags, consumed));
-
-				}
+				return route.kind === "interaction"
+					? await track(response, interacted({ model, tags }))
+					: await track(response, charged(model, tags, consumed));
 
 			}
 
@@ -451,8 +465,8 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
  * Extracts the output text of a Gemini API response.
  *
  * Thinking parts and function calls are skipped, so only the text generated for the caller is returned. A response
- * without output text is rejected as an empty generation. The error names the finish reason, so a generation the model
- * withheld, for instance for `RECITATION`, can be told apart from a malformed payload.
+ * without output text is rejected with an error naming the finish reason of the response. The reason tells a generation
+ * the model withheld, for instance for `RECITATION`, apart from a malformed payload.
  *
  * @param response The response of a `generateContent` request
  *
@@ -468,7 +482,7 @@ export function text(response: GenerateContentResponse): string {
 	return parts.length > 0 ? parts
 		.map(part => part.text)
 		.join("\n\n")
-		.trim() : error(`empty generation <${candidate?.finishReason}>`);
+		.trim() : error(`missing output text with finish reason <${candidate?.finishReason}>`);
 }
 
 /**
@@ -717,6 +731,8 @@ function looping(params: GenerateContentParameters): boolean {
 
 	const { tools = [], automaticFunctionCalling: { disable = false } = {} } = params.config ?? {};
 
+	// callable tools are class instances, which the plain object guard isObject rejects
+
 	return !disable && tools.some(tool =>
 		typeof tool === "object" && tool !== null && "callTool" in tool && typeof tool.callTool === "function"
 	);
@@ -869,7 +885,7 @@ function ordered(payload: Record<string, unknown>): Record<string, unknown> {
 async function details(response: Response): Promise<readonly Record<string, unknown>[]> {
 
 	const text = response.status === TooManyRequests ? await response.clone().text().catch(() => "") : "";
-	const payload = safe(() => JSON.parse(text));
+	const payload: unknown = safe(() => JSON.parse(text));
 
 	const reasons = isObject(payload) && isObject(payload["error"]) ? payload["error"]["details"] : undefined;
 

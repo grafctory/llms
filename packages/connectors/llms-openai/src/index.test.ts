@@ -177,12 +177,18 @@ describe("createOpenAI", () => {
 
 	/**
 	 * Creates a transport answering the given responses in order, then a completion once they run out.
+	 *
+	 * The probe the SDK issues to a `data:` URL before its first multipart request is answered apart, so that it never
+	 * takes a queued response.
 	 */
 	function transport(...responses: readonly Response[]) {
 
 		const queue = responses.values();
 
-		return vi.fn<typeof fetch>(async () => queue.next().value ?? Response.json(completion()));
+		return vi.fn<typeof fetch>(async input => String(input).startsWith("data:")
+			? new Response("")
+			: queue.next().value ?? Response.json(completion())
+		);
 
 	}
 
@@ -234,6 +240,13 @@ describe("createOpenAI", () => {
 
 	describe("quota recovery", () => {
 
+		/**
+		 * Lists the requests issued through a transport to the API, leaving out the multipart probe of the SDK.
+		 */
+		function requests(dispatch: ReturnType<typeof transport>) {
+			return dispatch.mock.calls.filter(([input]) => !String(input).startsWith("data:"));
+		}
+
 		it.each<{ readonly label: string, readonly headers: Record<string, string> }>([
 			{ label: "after the advertised delay in seconds", headers: { "retry-after": "0.01" } },
 			{ label: "advertising no delay", headers: {} }
@@ -259,7 +272,7 @@ describe("createOpenAI", () => {
 			});
 
 			expect(transcription.text).toBe("transcription");
-			expect(dispatch).toHaveBeenCalledTimes(2);
+			expect(requests(dispatch)).toHaveLength(2);
 
 		});
 
@@ -272,12 +285,31 @@ describe("createOpenAI", () => {
 
 		});
 
-		it("hands over a rejection of a request naming no model", async () => {
+		it.each<{
+			readonly label: string
+			readonly issue: (openai: OpenAI) => Promise<unknown>
+		}>([
+			{
+				label: "carrying no payload",
+				issue: openai => openai.models.list()
+			},
+			{
+				label: "carrying a JSON payload",
+				issue: openai => openai.moderations.create({ input: "query" })
+			},
+			{
+				label: "carrying a multipart payload",
+				issue: async openai => openai.files.create({
+					file: await toFile(Buffer.from("data"), "data.jsonl"),
+					purpose: "batch"
+				})
+			}
+		])("hands over a rejection of a request $label naming no model", async ({ issue }) => {
 
 			const dispatch = transport(rejection({ headers: { "retry-after-ms": "10" } }));
 
-			await expect(client(dispatch).models.list()).rejects.toThrow(RateLimitError);
-			expect(dispatch).toHaveBeenCalledTimes(1);
+			await expect(issue(client(dispatch))).rejects.toThrow(RateLimitError);
+			expect(requests(dispatch)).toHaveLength(1);
 
 		});
 
@@ -393,11 +425,26 @@ describe("createOpenAI", () => {
 
 		});
 
-		it("lets an embedding through with no output cap", async () => {
+		it.each<{
+			readonly label: string
+			readonly answer: () => Response
+			readonly issue: (openai: OpenAI) => Promise<unknown>
+		}>([
+			{
+				label: "an embedding",
+				answer: () => Response.json(embedded()),
+				issue: openai => openai.embeddings.create({ model: "embedding-test", input: "query" })
+			},
+			{
+				label: "a moderation",
+				answer: () => Response.json({ id: "test", model: "moderation-test", results: [] }),
+				issue: openai => openai.moderations.create({ model: "moderation-test", input: "query" })
+			}
+		])("lets $label through with no output cap", async ({ answer, issue }) => {
 
-			const dispatch = transport(Response.json(embedded()));
+			const dispatch = transport(answer());
 
-			await client(dispatch).embeddings.create({ model: "embedding-test", input: "query" });
+			await issue(client(dispatch));
 
 			expect(dispatch).toHaveBeenCalledTimes(1);
 

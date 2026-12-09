@@ -178,7 +178,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 	// ;(cast) a single wrapper cannot implement the overloads of runTools, which it forwards unchanged
 
-	completions.runTools = ((body: Parameters<typeof runTools>[0], options?: RunnerOptions) => {
+	completions.runTools = ((body: Run, options?: RunnerOptions) => {
 
 		const checked = restricted(body, options);
 
@@ -192,8 +192,6 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	/**
 	 * Dispatches a request under the quota of the model it targets.
 	 *
-	 * Every response holds the model to the request limit its headers state, if any, from the next request on.
-	 *
 	 * @param input The endpoint the request is addressed to
 	 * @param init The request to dispatch
 	 *
@@ -204,7 +202,9 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	 */
 	async function submit(input: string | URL | Request, init?: RequestInit): Promise<Response> {
 
-		const model = target(init);
+		const body = init?.body;
+		const payload: unknown = isString(body) ? safe(() => JSON.parse(body)) : undefined;
+		const model = target(body, payload);
 
 		if ( model === undefined ) { // no model to pace against
 
@@ -212,8 +212,9 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 		} else {
 
-			const { tags, request, withhold } = label(input, init);
-			const missing = uncapped(input, init);
+			const path = new URL(input instanceof Request ? input.url : input).pathname;
+			const { tags, request, withhold } = label(path, payload, init);
+			const missing = uncapped(path, payload);
 
 			if ( missing !== undefined ) {
 
@@ -221,19 +222,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 			} else {
 
-				const quota = quotas(model);
-
-				const response = await quota.submit(async (): Promise<Response> => {
-
-					const response = await dispatch(input, request);
-
-					quota.limit(advertised(response.headers));
-
-					const delay = await limited(response);
-
-					return delay === undefined ? response : error(new Limited(delay));
-
-				});
+				const response = await paced(model, () => dispatch(input, request));
 
 				return await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
 
@@ -244,11 +233,40 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	}
 
 	/**
+	 * Submits a request under the quota of the model it targets.
+	 *
+	 * Every response holds the model to the request limit its headers state, if any, from the next request on.
+	 *
+	 * @param model The model the request targets
+	 * @param attempt The request to submit, issued anew on every attempt
+	 *
+	 * @returns The response to `attempt`, resumed as many times as the rate quota requires
+	 */
+	function paced(model: string, attempt: () => Promise<Response>): Promise<Response> {
+
+		const quota = quotas(model);
+
+		return quota.submit(async () => {
+
+			const response = await attempt();
+
+			quota.limit(advertised(response.headers));
+
+			const delay = await limited(response);
+
+			return delay === undefined ? response : error(new Limited(delay));
+
+		});
+
+	}
+
+	/**
 	 * Labels a request with the client labels.
 	 *
 	 * The client labels are computed anew for each request, so that they can name the job issuing it.
 	 *
-	 * @param input The endpoint the request is addressed to
+	 * @param path The path of the endpoint the request is addressed to
+	 * @param payload The parsed request body, if any
 	 * @param init The request to label
 	 *
 	 * @returns The labels to log, merging the client labels with the request `metadata`, which wins on shared keys; the
@@ -256,7 +274,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	 *          response and stored chat completion requests; and whether usage was requested on behalf of the client,
 	 *          in which case the chunk carrying it is withheld from a caller that never asked for it
 	 */
-	function label(input: string | URL | Request, init?: RequestInit): {
+	function label(path: string, payload: unknown, init?: RequestInit): {
 
 		readonly tags: Labels
 		readonly request?: RequestInit
@@ -264,9 +282,6 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 	} {
 
-		const path = new URL(input instanceof Request ? input.url : input).pathname;
-		const text = init?.body;
-		const payload = isString(text) ? safe(() => JSON.parse(text)) : undefined;
 		const chat = path.endsWith("/chat/completions");
 		const client = eager(labels);
 
@@ -388,7 +403,7 @@ export function json<T extends Value = Value>(completion: OpenAI.ChatCompletion)
 	try {
 
 		return JSON.parse(text(completion), function (this: unknown, _key, value) {
-			return value === null && !isArray(this) ? undefined : value; // drop null members, keeping array items
+			return value === null && !isArray(this) ? undefined : value;
 		});
 
 	} catch ( e ) {
@@ -416,6 +431,19 @@ export function embedding(response: OpenAI.CreateEmbeddingResponse): Vector {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * The parameters of a tool runner run.
+ */
+type Run = Parameters<OpenAI["chat"]["completions"]["runTools"]>[0]
+
+/**
+ * The runner options of a tool runner run stating its turn limit.
+ */
+type Restricted = RunnerOptions & { readonly maxChatCompletions: number }
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/**
  * Fails a tool runner run that states no turn limit.
  *
  * @param body The parameters of the run
@@ -426,9 +454,9 @@ export function embedding(response: OpenAI.CreateEmbeddingResponse): Vector {
  * @throws {@link !Error Error} If `options` state no `maxChatCompletions` turn limit
  */
 function restricted(
-	{ model }: Parameters<OpenAI["chat"]["completions"]["runTools"]>[0],
+	{ model }: Run,
 	options: RunnerOptions = {}
-): RunnerOptions & { readonly maxChatCompletions: number } {
+): Restricted {
 
 	const { maxChatCompletions } = options;
 
@@ -449,8 +477,8 @@ function restricted(
  *          `tool_choice` is never failed, as the SDK ends it after that call by design
  */
 function bounded(
-	{ messages, tool_choice }: Parameters<OpenAI["chat"]["completions"]["runTools"]>[0],
-	{ afterCompletion, maxChatCompletions }: RunnerOptions & { readonly maxChatCompletions: number }
+	{ messages, tool_choice }: Run,
+	{ afterCompletion, maxChatCompletions }: Restricted
 ): NonNullable<RunnerOptions["afterCompletion"]> {
 
 	const forced = isObject(tool_choice) && tool_choice.type === "function";
@@ -477,19 +505,16 @@ function bounded(
  * Only a request whose payload can be dispatched again is taken to name a model. A request resumed under the rate
  * quota thus never resends a payload that the rejected attempt already consumed, such as a streamed upload.
  *
- * @param init The request to inspect
+ * @param body The body of the request to inspect
+ * @param payload The parsed `body`, if it is JSON text
  *
- * @returns The model the payload of `init` names, or undefined if it names none or cannot be dispatched again
+ * @returns The model the payload names, or undefined if it names none or cannot be dispatched again
  */
-function target(init?: RequestInit): Optional<string> {
+function target(body: RequestInit["body"], payload: unknown): Optional<string> {
 
-	const body = init?.body;
+	if ( isObject(payload) ) {
 
-	if ( isString(body) ) {
-
-		const payload = safe(() => JSON.parse(body));
-
-		return isObject(payload) && isString(payload["model"]) ? payload["model"] : undefined;
+		return isString(payload["model"]) ? payload["model"] : undefined;
 
 	} else if ( body instanceof FormData ) {
 
@@ -508,17 +533,13 @@ function target(init?: RequestInit): Optional<string> {
 /**
  * Identifies the output cap field missing from a request that generates tokens.
  *
- * @param input The endpoint the request is addressed to
- * @param init The request to inspect
+ * @param path The path of the endpoint the request is addressed to
+ * @param payload The parsed request body, if any
  *
  * @returns The name of the output cap field the request leaves unstated, if it asks for a response, a chat completion
  *          or a legacy completion; undefined if it states its cap or generates no tokens
  */
-function uncapped(input: string | URL | Request, init?: RequestInit): Optional<string> {
-
-	const path = new URL(input instanceof Request ? input.url : input).pathname;
-	const body = init?.body;
-	const payload: unknown = isString(body) ? safe(() => JSON.parse(body)) : undefined;
+function uncapped(path: string, payload: unknown): Optional<string> {
 
 	if ( path.endsWith("/responses") ) {
 
@@ -582,7 +603,7 @@ function refused(model: string, labels: Labels, field: string): Response {
 async function exhausted(response: Response): Promise<boolean> {
 
 	const text = await response.clone().text().catch(() => "");
-	const payload = safe(() => JSON.parse(text));
+	const payload: unknown = safe(() => JSON.parse(text));
 
 	return isObject(payload)
 		&& isObject(payload["error"])

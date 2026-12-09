@@ -34,6 +34,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or throws; no default applies in their place, and Google interactions naming an `agent` are exempt, as the API
   offers no output cap on them
 - `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
+- `createGoogleAI` clients reject a response carrying no output text with the error `missing output text with finish
+  reason <reason>`, in place of `empty generation <reason>`
 
 ### Fixed
 

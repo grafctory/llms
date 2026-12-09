@@ -429,9 +429,14 @@ describe("createGoogleAI", () => {
 				issue: ai => ai.models.countTokens({ model: "gemini-3-flash", contents: "query" })
 			},
 			{
-				label: "interaction",
+				label: "model interaction",
 				answer: () => interaction(),
 				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped })
+			},
+			{
+				label: "agent interaction",
+				answer: () => interaction(),
+				issue: ai => ai.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" })
 			}
 		])("resumes a $label request rejected over the quota after the advertised delay", async ({ answer, issue }) => {
 
@@ -814,6 +819,15 @@ describe("createGoogleAI", () => {
 
 		});
 
+		it("logs an agent interaction under the agent it names", async () => {
+
+			await client(transport(interaction({ usage: spent })))
+				.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" });
+
+			expect(usages()).toEqual([expect.objectContaining({ model: "deep-research-pro-preview-12-2025", input: 11 })]);
+
+		});
+
 		it("logs a streamed interaction once it completes", async () => {
 
 			const stream = await client(transport(events(
@@ -1019,9 +1033,14 @@ describe("createGoogleAI", () => {
 				issue: ai => ai.models.generateVideos({ model: "veo-3.0-generate-001", source: { prompt: "query" } })
 			},
 			{
-				label: "interaction creation",
+				label: "model interaction creation",
 				answer: () => interaction(),
 				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query", ...capped })
+			},
+			{
+				label: "agent interaction creation",
+				answer: () => interaction(),
+				issue: ai => ai.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" })
 			}
 		])("attaches labels to $label on Vertex AI", async ({ answer, issue }) => {
 
@@ -1029,9 +1048,10 @@ describe("createGoogleAI", () => {
 
 			await issue(client(dispatch, { ...vertex, labels: { job: "load" } }));
 
-			expect((await issued(dispatch)).map(({ body }) => body?.labels)).toEqual(
-				(await issued(dispatch)).map(() => ({ job: "load" }))
-			);
+			const requests = await issued(dispatch);
+
+			expect(requests).not.toHaveLength(0);
+			expect(requests.map(({ body }) => body?.labels)).toEqual(requests.map(() => ({ job: "load" })));
 
 		});
 
