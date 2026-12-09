@@ -176,10 +176,10 @@ describe("createGoogleAI", () => {
 	}
 
 	/**
-	 * Creates a transient failure of the model.
+	 * Creates a transient failure of the model, answered with the given status code.
 	 */
-	function unavailable() {
-		return Response.json({ error: { code: 503, message: "overloaded", status: "UNAVAILABLE" } }, { status: 503 });
+	function unavailable(code = 503) {
+		return Response.json({ error: { code, message: "overloaded", status: "UNAVAILABLE" } }, { status: code });
 	}
 
 	/**
@@ -308,7 +308,7 @@ describe("createGoogleAI", () => {
 
 			const dispatch = transport(interaction());
 
-			await client(dispatch).interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" });
+			await client(dispatch).interactions.create({ agent: "deep-research-preview-04-2026", input: "query" });
 
 			expect(dispatch).toHaveBeenCalledTimes(1);
 
@@ -341,9 +341,9 @@ describe("createGoogleAI", () => {
 
 		const quick = { initialDelay: 0.001, maxDelay: 0.001 };
 
-		it("retries a transient failure under the default SDK retry options unless others are stated", async () => {
+		it.each([503, 529])("retries a transient %i failure under the default SDK retry options", async code => {
 
-			const dispatch = transport(unavailable());
+			const dispatch = transport(unavailable(code));
 
 			const response = await createGoogleAI({ apiKey: "test", httpOptions: { fetch: dispatch } }).models
 				.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
@@ -377,9 +377,9 @@ describe("createGoogleAI", () => {
 
 		});
 
-		it("retries a model request on a single layer", async () => {
+		it.each([503, 529])("retries a model request failing with %i on a single layer", async code => {
 
-			const dispatch = transport(unavailable(), unavailable(), unavailable());
+			const dispatch = transport(unavailable(code), unavailable(code), unavailable(code));
 
 			await expect(client(dispatch, { httpOptions: { retryOptions: { attempts: 2, ...quick } } }).models
 				.generateContent({ model: "gemini-3-flash", contents: "query", config: cap })
@@ -436,7 +436,7 @@ describe("createGoogleAI", () => {
 			{
 				label: "agent interaction",
 				answer: () => interaction(),
-				issue: ai => ai.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" })
+				issue: ai => ai.interactions.create({ agent: "deep-research-preview-04-2026", input: "query" })
 			}
 		])("resumes a $label request rejected over the quota after the advertised delay", async ({ answer, issue }) => {
 
@@ -822,9 +822,9 @@ describe("createGoogleAI", () => {
 		it("logs an agent interaction under the agent it names", async () => {
 
 			await client(transport(interaction({ usage: spent })))
-				.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" });
+				.interactions.create({ agent: "deep-research-preview-04-2026", input: "query" });
 
-			expect(usages()).toEqual([expect.objectContaining({ model: "deep-research-pro-preview-12-2025", input: 11 })]);
+			expect(usages()).toEqual([expect.objectContaining({ model: "deep-research-preview-04-2026", input: 11 })]);
 
 		});
 
@@ -1023,6 +1023,8 @@ describe("createGoogleAI", () => {
 				}))
 			},
 			{
+				// the id is retired and no successor is served through generateImages, which the SDK still offers
+
 				label: "image generation",
 				answer: () => Response.json({ predictions: [] }),
 				issue: ai => ai.models.generateImages({ model: "imagen-4.0-generate-001", prompt: "query" })
@@ -1030,7 +1032,7 @@ describe("createGoogleAI", () => {
 			{
 				label: "video generation",
 				answer: () => Response.json({ name: "operations/test" }),
-				issue: ai => ai.models.generateVideos({ model: "veo-3.0-generate-001", source: { prompt: "query" } })
+				issue: ai => ai.models.generateVideos({ model: "veo-3.1-generate-001", source: { prompt: "query" } })
 			},
 			{
 				label: "model interaction creation",
@@ -1040,7 +1042,7 @@ describe("createGoogleAI", () => {
 			{
 				label: "agent interaction creation",
 				answer: () => interaction(),
-				issue: ai => ai.interactions.create({ agent: "deep-research-pro-preview-12-2025", input: "query" })
+				issue: ai => ai.interactions.create({ agent: "deep-research-preview-04-2026", input: "query" })
 			}
 		])("attaches labels to $label on Vertex AI", async ({ answer, issue }) => {
 

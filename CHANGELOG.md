@@ -23,6 +23,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking**: `@grafctory/llms/quotas` and `@grafctory/llms/tracking` move to `@grafctory/llms-kit`, and
   `@grafctory/llms/usage` splits into `@grafctory/llms/labels` and `@grafctory/llms-kit/usage`; connectors import
   from the new modules
+- **Breaking**: `@grafctory/llms-google` moves to `@google/genai` 3.8, re-exporting its surface
+  ([#19](https://github.com/grafctory/llms/issues/19)). Requests to the Gemini Developer API default to the `v1` API
+  rather than `v1beta`: set `apiVersion: "v1beta"` in the client options, or `GOOGLE_GENAI_API_VERSION=v1beta`, to keep
+  using features served on `v1beta` alone. Video generation is no longer offered on the Gemini Developer API, and
+  `CodeExecutionResultStep.result` changes type. A server answering 529 is now retried by the SDK retry policy
 - **Breaking**: `createGoogleAI` clients hold `interactions` requests to the same guarantees as `models` ones: pacing,
   quota recovery, labels and usage logging ([#13](https://github.com/grafctory/llms/issues/13)); function calling
   runs on the SDK loop, so the `usageMetadata` of a response states the usage of its last turn alone, and a function

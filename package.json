@@ -28,7 +28,7 @@
   },
   "allowScripts": {
     "fsevents@2.3.3": true,
-    "@google/genai@2.30.0": false,
+    "@google/genai@3.8.0": false,
     "protobufjs@7.6.6": false
   }
 }
