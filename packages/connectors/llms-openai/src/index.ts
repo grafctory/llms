@@ -371,11 +371,11 @@ export function text(completion: OpenAI.ChatCompletion): string {
 
 	} else if ( finish_reason === "length" || finish_reason === "content_filter" ) {
 
-		throw new Error(`incomplete generation with finish reason <${finish_reason}>`);
+		throw new Error(`interrupted generation with finish reason <${finish_reason}>`);
 
 	} else if ( !content ) {
 
-		throw new Error("incomplete generation with no output text");
+		throw new Error("missing output text");
 
 	} else {
 

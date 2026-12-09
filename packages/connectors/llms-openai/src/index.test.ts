@@ -1011,13 +1011,13 @@ describe("text", () => {
 
 	it.each(["length", "content_filter"] as const)("fails on a generation stopped for <%s>", async finish_reason => {
 
-		expect(() => text(completion({ finish_reason }))).toThrow(`incomplete generation with finish reason <${finish_reason}>`);
+		expect(() => text(completion({ finish_reason }))).toThrow(`interrupted generation with finish reason <${finish_reason}>`);
 
 	});
 
 	it.each([null, ""])("fails on a generation carrying output text <%j>", async content => {
 
-		expect(() => text(completion({ content }))).toThrow("incomplete generation with no output text");
+		expect(() => text(completion({ content }))).toThrow("missing output text");
 
 	});
 
@@ -1044,16 +1044,16 @@ describe("json", () => {
 
 	});
 
-	it("fails on a completion carrying no output text as incomplete rather than malformed", async () => {
+	it("fails on a completion carrying no output text as missing rather than malformed", async () => {
 
-		expect(() => json(completion({ content: null }))).toThrow(/^incomplete generation with no output text$/);
+		expect(() => json(completion({ content: null }))).toThrow(/^missing output text$/);
 
 	});
 
-	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
+	it("fails on a generation cut short by the output budget as interrupted rather than malformed", async () => {
 
 		expect(() => json(completion({ content: `{ "label": "unfin`, finish_reason: "length" })))
-			.toThrow(/^incomplete generation with finish reason <length>$/);
+			.toThrow(/^interrupted generation with finish reason <length>$/);
 
 	});
 

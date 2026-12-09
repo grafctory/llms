@@ -393,15 +393,15 @@ export function testClient<C, R>(fixture: ClientTestFixture<C, R>): void {
 
 			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
 
-			expect(() => fixture.text(response)).toThrow(/^incomplete generation with finish reason <\w+>$/);
+			expect(() => fixture.text(response)).toThrow(/^interrupted generation with finish reason <\w+>$/);
 
 		});
 
-		it("fails json on a response cut short by the output budget as incomplete rather than malformed", async () => {
+		it("fails json on a response cut short by the output budget as interrupted rather than malformed", async () => {
 
 			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
 
-			expect(() => fixture.json(response)).toThrow(/^incomplete generation with finish reason <\w+>$/);
+			expect(() => fixture.json(response)).toThrow(/^interrupted generation with finish reason <\w+>$/);
 
 		});
 

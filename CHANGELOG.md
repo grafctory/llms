@@ -35,9 +35,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   offers no output cap on them
 - `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
 - The `text` and `json` extractors of both connectors share one error for a reply stopped before finishing,
-  `incomplete generation with finish reason <reason>`, and one for a reply carrying no output text, `incomplete
-  generation with no output text`. They replace `empty generation <reason>` on Google and `incomplete generation with
-  reason <reason>` on OpenAI ([#12](https://github.com/grafctory/llms/issues/12))
+  `interrupted generation with finish reason <reason>`, and one for a reply carrying no output text, `missing output
+  text`. They replace `empty generation <reason>` on Google, and `incomplete generation with reason <reason>` and
+  `incomplete generation with no output text` on OpenAI ([#12](https://github.com/grafctory/llms/issues/12))
 
 ### Fixed
 

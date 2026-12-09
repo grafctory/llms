@@ -1221,27 +1221,27 @@ describe("text", () => {
 	it("fails on a generation carrying no output text, naming the reason it was withheld", async () => {
 
 		expect(() => output(generated({ finishReason: FinishReason.RECITATION })))
-			.toThrow("incomplete generation with finish reason <RECITATION>");
+			.toThrow("interrupted generation with finish reason <RECITATION>");
 
 	});
 
 	it.each([FinishReason.MAX_TOKENS, FinishReason.SAFETY])("fails on a generation stopped for <%s> with partial text", async finishReason => {
 
 		expect(() => output(generated({ parts: [{ text: "partial" }], finishReason })))
-			.toThrow(`incomplete generation with finish reason <${finishReason}>`);
+			.toThrow(`interrupted generation with finish reason <${finishReason}>`);
 
 	});
 
 	it("fails on a finished generation carrying no output text", async () => {
 
-		expect(() => output(generated({}))).toThrow("incomplete generation with no output text");
+		expect(() => output(generated({}))).toThrow("missing output text");
 
 	});
 
 	it("fails on a response carrying no candidate", async () => {
 
 		expect(() => output(Object.assign(new GenerateContentResponse(), { candidates: [] })))
-			.toThrow("incomplete generation with no output text");
+			.toThrow("missing output text");
 
 	});
 
@@ -1255,17 +1255,17 @@ describe("json", () => {
 
 	});
 
-	it("fails on a generation withheld without output text as incomplete rather than malformed", async () => {
+	it("fails on a generation withheld without output text as interrupted rather than malformed", async () => {
 
 		expect(() => json(generated({ finishReason: FinishReason.RECITATION })))
-			.toThrow(/^incomplete generation with finish reason <RECITATION>$/);
+			.toThrow(/^interrupted generation with finish reason <RECITATION>$/);
 
 	});
 
-	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
+	it("fails on a generation cut short by the output budget as interrupted rather than malformed", async () => {
 
 		expect(() => json(generated({ parts: [{ text: `{ "label": "unfin` }], finishReason: FinishReason.MAX_TOKENS })))
-			.toThrow(/^incomplete generation with finish reason <MAX_TOKENS>$/);
+			.toThrow(/^interrupted generation with finish reason <MAX_TOKENS>$/);
 
 	});
 

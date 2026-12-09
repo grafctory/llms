@@ -486,11 +486,11 @@ export function text(response: GenerateContentResponse): string {
 
 	if ( reason !== undefined && reason !== FinishReason.STOP ) {
 
-		throw new Error(`incomplete generation with finish reason <${reason}>`);
+		throw new Error(`interrupted generation with finish reason <${reason}>`);
 
 	} else if ( parts.length === 0 ) {
 
-		throw new Error("incomplete generation with no output text");
+		throw new Error("missing output text");
 
 	} else {
 
