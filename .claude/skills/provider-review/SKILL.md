@@ -45,9 +45,11 @@ dashboard, the Admin API or the SDKs for other languages.
 4. **Deprecations**: read the page in full, and note every scheduled retirement that hits a relevant API or model.
 5. **Judge**: check each candidate entry against the connector source before calling it relevant. Name the affected
    symbol (`file:line`), never a guess.
-6. **Record**: file one issue per relevant change through `development:shared-issue-create`. A range bump gets an
-   issue of its own. The range moves only after the provider tests pass against the new release (`.claude/CLAUDE.md`
-   § Provider SDKs).
+6. **Record**: file one issue per relevant change through `development:shared-issue-create`, skipping its approval
+   gate: the review issue already commissions the follow-ups. A range bump gets an issue of its own. The range moves
+   only after the provider tests pass against the new release (`.claude/CLAUDE.md` § Provider SDKs). Leave how to
+   resolve a follow-up, whether to fold it into another issue, and every other open point to
+   `development:shared-issue-plan`: raise none of them during the review.
 7. **Close**: close the review issue with a comment listing, per connector, the window reviewed, the follow-up issues
    filed and the entries judged not relevant in one line each. Say plainly when nothing was relevant.
 
@@ -57,3 +59,4 @@ dashboard, the Admin API or the SDKs for other languages.
 - Window stated in the closing comment
 - Every follow-up names the affected client code and the source entry, with its link
 - No range moved inside the review issue itself
+- No follow-up held for approval, and no resolution question raised before planning
