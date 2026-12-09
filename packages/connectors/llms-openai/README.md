@@ -43,7 +43,7 @@ npm install @grafctory/llms-openai  # this package
 
 Beyond the [guarantees] shared by all connectors, the client fixes these defects of the OpenAI API and its SDK:
 
-- **Rate quotas**: rejections over the quota resume, which the SDK never does, unless the account has no quota left
+- **Rate quotas**: rejections over the quota resume, which the SDK never does, unless billing caused them
 - **Quota limits**: a model is held to the request limit the API states in the headers of each of its responses
 - **Streamed usage**: streamed chat completions request usage, withholding the chunk the caller never asked for
 - **Strict schemas**: `json` drops members a strict schema states as `null`, matching the shape the schema came from

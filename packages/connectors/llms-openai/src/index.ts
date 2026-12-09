@@ -67,13 +67,34 @@ export { default } from "openai";
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * The error code the API reports when the account has no quota left to spend.
+ * The error type the API reports on a rejection over billing rather than over the rate quota.
+ *
+ * Some billing rejections report it as their error code as well, so it is also one of the `Billing` codes.
  *
  * @see [API error codes][error-codes]
  *
  * [error-codes]: https://platform.openai.com/docs/guides/error-codes
  */
 const Exhausted = "insufficient_quota";
+
+/**
+ * The error codes the API reports when the account, the project or the API key has no quota left to spend.
+ *
+ * @see [API error codes][error-codes]
+ * @see [Spend limits][spend-limits]
+ *
+ * [error-codes]: https://platform.openai.com/docs/guides/error-codes
+ *
+ * [spend-limits]: https://platform.openai.com/docs/guides/spend-limits
+ */
+const Billing: ReadonlySet<unknown> = new Set([
+	Exhausted,
+	"api_key_spend_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"organization_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"credit_balance_exhausted"
+]);
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -106,9 +127,10 @@ const Exhausted = "insufficient_quota";
  * offers. Each model is held to the requests per minute the API states for it in the `x-ratelimit-limit-requests`
  * header of its responses, and runs as fast as the throttle finds feasible until the first response states it. A
  * request rejected over the rate quota is resumed after the `retry-after-ms` or `retry-after` delay the API
- * advertises, or at the pace the throttle settles on if no delay is advertised. A rejection reporting an exhausted
- * account is returned as it stands, as no delay recovers from it. Requests naming no model, such as listing files or
- * models, and requests whose payload cannot be sent twice, such as streamed uploads, are issued unpaced.
+ * advertises, or at the pace the throttle settles on if no delay is advertised. A rejection over billing is returned
+ * as it stands, as no delay recovers from it. Such a rejection reports an account, a project or an API key with no
+ * quota left, for instance over its spend limit. Requests naming no model, such as listing files or models, and
+ * requests whose payload cannot be sent twice, such as streamed uploads, are issued unpaced.
  *
  * Retrying is left to the SDK for everything but the rate quota, so `maxRetries` still governs recovery from network
  * failures and server errors exactly as it does on a client created directly through the SDK constructor.
@@ -602,11 +624,11 @@ function refused(model: string, labels: Labels, field: string): Response {
 }
 
 /**
- * States whether a rejection leaves the account with no quota to spend.
+ * States whether a rejection is over billing, which no delay recovers from.
  *
  * @param response The rejection to inspect
  *
- * @returns True if `response` reports an exhausted account, which no delay recovers from; false otherwise
+ * @returns True if `response` reports an account, a project or an API key with no quota left; false otherwise
  */
 async function exhausted(response: Response): Promise<boolean> {
 
@@ -615,7 +637,7 @@ async function exhausted(response: Response): Promise<boolean> {
 
 	return isObject(payload)
 		&& isObject(payload["error"])
-		&& payload["error"]["code"] === Exhausted;
+		&& (payload["error"]["type"] === Exhausted || Billing.has(payload["error"]["code"]));
 
 }
 

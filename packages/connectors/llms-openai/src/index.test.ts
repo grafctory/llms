@@ -193,13 +193,14 @@ describe("createOpenAI", () => {
 	}
 
 	/**
-	 * Creates a rejection over the rate quota.
+	 * Creates a rejection over the rate quota, or over billing if given a billing error type or code.
 	 */
-	function rejection({ headers = {}, code = "rate_limit_exceeded" }: {
+	function rejection({ headers = {}, type, code = "rate_limit_exceeded" }: {
 		readonly headers?: Record<string, string>
-		readonly code?: string
+		readonly type?: string
+		readonly code?: string | null
 	} = {}) {
-		return Response.json({ error: { code } }, { status: 429, headers });
+		return Response.json({ error: { type, code } }, { status: 429, headers });
 	}
 
 	/**
@@ -276,9 +277,25 @@ describe("createOpenAI", () => {
 
 		});
 
-		it("hands over a rejection reporting an exhausted account", async () => {
+		it.each([
+			"insufficient_quota",
+			"api_key_spend_limit_exceeded",
+			"project_spend_limit_exceeded",
+			"organization_spend_limit_exceeded",
+			"organization_usage_limit_exceeded",
+			"credit_balance_exhausted"
+		])("hands over a billing rejection with code <%s>", async code => {
 
-			const dispatch = transport(rejection({ code: "insufficient_quota", headers: { "retry-after-ms": "10" } }));
+			const dispatch = transport(rejection({ code, headers: { "retry-after-ms": "10" } }));
+
+			await expect(chat(dispatch)).rejects.toThrow(RateLimitError);
+			expect(dispatch).toHaveBeenCalledTimes(1);
+
+		});
+
+		it.each([null, "undocumented_billing_code"])("hands over a billing rejection by its type with code <%s>", async code => {
+
+			const dispatch = transport(rejection({ type: "insufficient_quota", code, headers: { "retry-after-ms": "10" } }));
 
 			await expect(chat(dispatch)).rejects.toThrow(RateLimitError);
 			expect(dispatch).toHaveBeenCalledTimes(1);
