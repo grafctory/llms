@@ -267,6 +267,12 @@ describe("createGoogleAI", () => {
 				error: "BadRequestError",
 				field: "max_output_tokens",
 				issue: ai => ai.interactions.create({ model: "gemini-3-flash", input: "query" })
+			},
+			{
+				label: "Genie model interaction",
+				error: "BadRequestError",
+				field: "max_output_tokens",
+				issue: ai => ai.interactions.create({ model: "genie-4", input: "query" })
 			}
 		])("refuses a $label request stating no output cap with a 400 $error naming $field", async ({
 			error, field, issue

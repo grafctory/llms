@@ -168,6 +168,9 @@ const Labelled: ReadonlySet<string> = new Set([
  * >
  * > An interaction naming an `agent` rather than a model is issued with no output cap check, as the API offers no
  * > output cap on agent interactions. Its spend is left unbounded, so bound agent runs by other means.
+ * >
+ * > An interaction naming a Genie model must still state an output cap. The API is not known to enforce that cap on
+ * > Genie models. Their spend is reliably bounded only by the 120 s limit the API sets on every Genie session.
  *
  * > [!WARNING]
  * >

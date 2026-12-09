@@ -43,6 +43,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interrupted generation with finish reason <reason>`, and one for a reply carrying no output text, `missing output
   text`. They replace `empty generation <reason>` on Google, and `incomplete generation with reason <reason>` and
   `incomplete generation with no output text` on OpenAI ([#12](https://github.com/grafctory/llms/issues/12))
+- `createGoogleAI` documents that an interaction naming a Genie model must still state an output cap, though the API
+  is not known to enforce it there, and that only the 120 s Genie session limit reliably bounds its spend
+  ([#26](https://github.com/grafctory/llms/issues/26))
 
 ### Fixed
 

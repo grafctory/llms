@@ -56,6 +56,9 @@ Beyond the [guarantees] shared by all connectors, the client fixes these defects
 >
 > Interactions naming an `agent` rather than a model are never refused for stating no output cap, as the API offers no
 > output cap on them. Their spend is left unbounded, so bound agent runs by other means.
+>
+> Interactions naming a Genie model must still state an output cap. The API is not known to enforce that cap on Genie
+> models. Their spend is reliably bounded only by the 120 s limit the API sets on every Genie session.
 
 # Usage
 
