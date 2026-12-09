@@ -686,6 +686,137 @@ describe("createOpenAI", () => {
 
 		});
 
+		describe("background responses", () => {
+
+			/**
+			 * Creates a background response waiting to run or running, stating no usage yet.
+			 */
+			function running(status = "queued") {
+				return { ...answer(), id: "background", background: true, status, usage: null };
+			}
+
+			/**
+			 * Creates a background response in the final status given, stating its usage.
+			 */
+			function finished(status = "completed") {
+				return { ...answer(), id: "background", background: true, status };
+			}
+
+			const request = {
+				model: "gpt-test",
+				max_output_tokens: 256,
+				input: "query",
+				background: true,
+				metadata: { team: "data" }
+			};
+
+			const logged = { model: "gpt-test", labels: { team: "data" }, input: 10, output: 5, reasoning: 3 };
+
+			it("logs nothing while a background response is still running", async () => {
+
+				const openai = client(transport(Response.json(running()), Response.json(running("in_progress"))));
+
+				await openai.responses.create(request);
+				await openai.responses.retrieve("background");
+
+				expect(usages()).toEqual([]);
+
+			});
+
+			it.each(["completed", "failed", "incomplete"])("logs a background response once a poll first shows it %s, under its creation labels", async status => {
+
+				const openai = client(transport(
+					Response.json(running()),
+					Response.json(running("in_progress")),
+					Response.json(finished(status))
+				));
+
+				await openai.responses.create(request);
+				await openai.responses.retrieve("background");
+				await openai.responses.retrieve("background");
+
+				expect(usages()).toEqual([logged]);
+
+			});
+
+			it("logs a background response once a resumed stream shows it completed", async () => {
+
+				const openai = client(transport(
+					Response.json(running()),
+					events({ type: "response.completed", sequence_number: 1, response: finished() })
+				));
+
+				await openai.responses.create(request);
+				await collect(await openai.responses.retrieve("background", { stream: true, starting_after: 0 }));
+
+				expect(usages()).toEqual([logged]);
+
+			});
+
+			it("logs a background response once its cancellation shows it finished", async () => {
+
+				const openai = client(transport(Response.json(running()), Response.json(finished("cancelled"))));
+
+				await openai.responses.create(request);
+				await openai.responses.cancel("background");
+
+				expect(usages()).toEqual([logged]);
+
+			});
+
+			it("logs a finished response the client did not create under its own model and the client labels", async () => {
+
+				const dispatch = transport(Response.json({ ...finished(), model: "gpt-other" }));
+
+				await client(dispatch, { job: "load" }).responses.retrieve("background");
+
+				expect(usages()).toEqual([{ model: "gpt-other", labels: { job: "load" }, input: 10, output: 5, reasoning: 3 }]);
+
+			});
+
+			it("never logs again a background response polled after it finished", async () => {
+
+				const openai = client(transport(
+					Response.json(running()),
+					Response.json(finished()),
+					Response.json(finished())
+				));
+
+				await openai.responses.create(request);
+				await openai.responses.retrieve("background");
+				await openai.responses.retrieve("background");
+
+				expect(usages()).toEqual([logged]);
+
+			});
+
+			it("never logs again a background stream logged as it completed", async () => {
+
+				const openai = client(transport(
+					events({ type: "response.completed", sequence_number: 0, response: finished() }),
+					Response.json(finished())
+				));
+
+				await collect(await openai.responses.create({ ...request, stream: true }));
+				await openai.responses.retrieve("background");
+
+				expect(usages()).toEqual([logged]);
+
+			});
+
+			it("never logs again a foreground response fetched after it was created", async () => {
+
+				const openai = client(transport(Response.json(answer()), Response.json(answer())));
+
+				await openai.responses.create({ model: "gpt-test", max_output_tokens: 256, input: "query" });
+				await openai.responses.retrieve("test");
+
+				expect(usages()).toEqual([{ model: "gpt-test", labels: {}, input: 10, output: 5, reasoning: 3 }]);
+
+			});
+
+		});
+
 	});
 
 	describe("labels", () => {

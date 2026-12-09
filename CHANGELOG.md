@@ -51,6 +51,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   than one reporting malformed JSON ([#12](https://github.com/grafctory/llms/issues/12))
 - `createOpenAI` hands back a rejection over a spend limit or an exhausted credit balance to the SDK, rather than
   resuming it until the limit resets ([#23](https://github.com/grafctory/llms/issues/23))
+- `createOpenAI` logs the usage of a background response once, as soon as a retrieval, a resumed stream or a
+  cancellation shows it finished, rather than never ([#22](https://github.com/grafctory/llms/issues/22))
 
 ## [0.9.0](https://github.com/grafctory/llms/compare/v0.8.0...v0.9.0) - 2026-12-04
 

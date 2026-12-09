@@ -42,6 +42,7 @@ import {
 	eager,
 	error,
 	isArray,
+	isBoolean,
 	isObject,
 	isString,
 	type Lazy,
@@ -52,8 +53,8 @@ import {
 } from "@grafctory/core";
 import { TooManyRequests } from "@grafctory/http";
 import { createQuota, Limited } from "@grafctory/llms-kit/quotas";
-import { charged, track } from "@grafctory/llms-kit/tracking";
-import { stated } from "@grafctory/llms-kit/usage";
+import { charged, type Settlement, track } from "@grafctory/llms-kit/tracking";
+import { charge, stated } from "@grafctory/llms-kit/usage";
 import type { Labels, Usage } from "@grafctory/llms/labels";
 import type { Vector } from "@grafctory/llms/vectors";
 import { report } from "@grafctory/tape";
@@ -95,6 +96,11 @@ const Billing: ReadonlySet<unknown> = new Set([
 	"organization_usage_limit_exceeded",
 	"credit_balance_exhausted"
 ]);
+
+/**
+ * The statuses of a response still waiting to run or running.
+ */
+const Running: ReadonlySet<string> = new Set(["queued", "in_progress"]);
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -155,6 +161,11 @@ const Billing: ReadonlySet<unknown> = new Set([
  * on their own. Usage is requested on streamed chat completions not asking for it, and the chunk carrying it is
  * withheld from the stream, so the caller receives the same chunks it would have received without the request.
  *
+ * A background response still running when created is logged once under its creation labels. The entry is written as
+ * soon as a response of this client shows it finished, either to the creating request or to a later retrieval, resumed
+ * stream or cancellation. A finished response the client did not create is logged under the model it states and the
+ * client labels. No response is ever logged twice, however often it is retrieved.
+ *
  * Labels are attached as `metadata` to response requests and to chat completion requests setting `store`, as the API
  * keeps metadata only on stored objects and the other endpoints accept none; other requests carry labels in the log
  * alone. The API accepts at most 16 entries, with keys of up to 64 characters and values of up to 512 characters. The
@@ -193,6 +204,16 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 	 */
 	const quotas = memo(createQuota);
 
+	/**
+	 * The background responses created by the client and still running, with their creation model and labels.
+	 */
+	const running = new Map<string, Source>();
+
+	/**
+	 * The responses whose usage was already logged, retained so that later polls never log them again.
+	 */
+	const logged = new Set<string>();
+
 
 	const client = new OpenAI({ ...options, fetch: submit });
 	const { completions } = client.chat;
@@ -227,14 +248,19 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 		const body = init?.body;
 		const payload: unknown = isString(body) ? safe(() => JSON.parse(body)) : undefined;
 		const model = target(body, payload);
+		const path = new URL(input instanceof Request ? input.url : input).pathname;
+		const method = (input instanceof Request ? input.method : init?.method ?? "GET").toUpperCase();
 
-		if ( model === undefined ) { // no model to pace against
+		if ( polled(path, method) ) {
+
+			return await track(await dispatch(input, init), responded(undefined));
+
+		} else if ( model === undefined ) { // no model to pace against
 
 			return await dispatch(input, init);
 
 		} else {
 
-			const path = new URL(input instanceof Request ? input.url : input).pathname;
 			const { tags, request, withhold } = label(path, payload, init);
 			const missing = uncapped(path, payload);
 
@@ -246,7 +272,9 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 				const response = await paced(model, () => dispatch(input, request));
 
-				return await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
+				return path.endsWith("/responses")
+					? await track(response, responded({ model, tags }))
+					: await track(response, charged(model, tags, consumed), payload => !(withhold && metered(payload)));
 
 			}
 
@@ -279,6 +307,61 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 			return delay === undefined ? response : error(new Limited(delay));
 
 		});
+
+	}
+
+	/**
+	 * Creates the settlement logging the usage of a response once it finished.
+	 *
+	 * Each response is logged once. A background response still running when created is logged as soon as a response of
+	 * this client shows it finished, under the model and labels it was created with. A response the client did not
+	 * create is logged under the model it states and the client labels computed when it arrives.
+	 *
+	 * @param source The model and labels of the request creating the response, or undefined for a poll
+	 *
+	 * @returns A settlement gathering what the payloads of the response state about it
+	 */
+	function responded(source: Optional<Source>): Settlement<Reply> {
+
+		return {
+
+			initial: {},
+			reduce: (state, payload) => ({ ...state, ...reply(payload) }),
+
+			settle: ({ id, model, status, background, usage }) => {
+
+				const fresh = id === undefined || !logged.has(id);
+				const finished = status !== undefined && !Running.has(status);
+
+				// a background response, or one polled while still running, states its whole usage only once finished
+
+				if ( fresh && !finished && (background === true || source === undefined) ) {
+
+					if ( id !== undefined && source !== undefined ) {
+						running.set(id, source);
+					}
+
+				} else if ( fresh ) {
+
+					const origin = (id === undefined ? undefined : running.get(id))
+						?? source ?? { model: model ?? "", tags: eager(labels) };
+
+					const spent = usage ?? (finished ? { input: 0, output: 0, reasoning: 0 } : undefined);
+
+					if ( id !== undefined ) {
+						logged.add(id);
+						running.delete(id);
+					}
+
+					if ( spent !== undefined ) {
+						charge(origin.model, origin.tags, spent);
+					}
+
+				}
+
+			}
+
+		};
 
 	}
 
@@ -470,6 +553,29 @@ type Run = Parameters<OpenAI["chat"]["completions"]["runTools"]>[0]
  */
 type Restricted = RunnerOptions & { readonly maxChatCompletions: number }
 
+/**
+ * The model and labels a request was submitted with.
+ */
+type Source = {
+
+	readonly model: string
+	readonly tags: Labels
+
+}
+
+/**
+ * What the payloads of a response state about it so far.
+ */
+type Reply = {
+
+	readonly id?: string
+	readonly model?: string
+	readonly status?: string
+	readonly background?: boolean
+	readonly usage?: Usage
+
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -557,6 +663,21 @@ function target(body: RequestInit["body"], payload: unknown): Optional<string> {
 		return undefined;
 
 	}
+
+}
+
+/**
+ * States whether a request reports on a response created earlier.
+ *
+ * @param path The path of the endpoint the request is addressed to
+ * @param method The HTTP method of the request
+ *
+ * @returns True for a response retrieval, streamed or not, and for a response cancellation; false otherwise
+ */
+function polled(path: string, method: string): boolean {
+
+	return method === "GET" && /\/responses\/[^/]+$/.test(path)
+		|| method === "POST" && /\/responses\/[^/]+\/cancel$/.test(path);
 
 }
 
@@ -745,6 +866,33 @@ function consumed(payload: unknown): Optional<Usage> {
 	function count(value: unknown): number {
 		return typeof value === "number" ? value : 0;
 	}
+
+}
+
+/**
+ * States what a response or a streamed response event reports about the response.
+ *
+ * @param payload The response, or the streamed event, to inspect
+ *
+ * @returns What `payload` states about the response; an event carrying no response, such as a delta, states nothing
+ */
+function reply(payload: unknown): Reply {
+
+	const state = !isObject(payload) ? {}
+		: isObject(payload["response"]) ? payload["response"]
+			: payload["object"] === "response" ? payload
+				: {};
+
+	const { id, model, status, background } = state;
+	const usage = consumed(state);
+
+	return {
+		...(isString(id) ? { id } : {}),
+		...(isString(model) ? { model } : {}),
+		...(isString(status) ? { status } : {}),
+		...(isBoolean(background) ? { background } : {}),
+		...(usage !== undefined ? { usage } : {})
+	};
 
 }
 

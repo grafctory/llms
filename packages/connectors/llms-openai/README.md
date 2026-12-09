@@ -46,6 +46,7 @@ Beyond the [guarantees] shared by all connectors, the client fixes these defects
 - **Rate quotas**: rejections over the quota resume, which the SDK never does, unless billing caused them
 - **Quota limits**: a model is held to the request limit the API states in the headers of each of its responses
 - **Streamed usage**: streamed chat completions request usage, withholding the chunk the caller never asked for
+- **Background responses**: a background response is logged once, as soon as it finishes
 - **Strict schemas**: `json` drops members a strict schema states as `null`, matching the shape the schema came from
 - **Labels**: labels are attached as `metadata` to responses and stored chat completions, the only requests keeping it
 
