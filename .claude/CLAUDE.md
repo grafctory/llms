@@ -52,6 +52,17 @@ Provider packages are self-contained leaves named after the vendor, not the clou
 `llms-google`, not `llms-gcp` or `llms-gemini`. Each pulls in the core package transitively and only the SDK its own
 provider needs.
 
+# Issues
+
+When filing an issue against a connector, apply the `pkg:*` label naming its vendor, as its
+`packages/connectors/llms-<name>/` directory does (`pkg:google`, `pkg:openai`). Connector labels share the convention
+colour `#0e8a16` and the description `<Vendor> connector package`.
+
+> [!IMPORTANT]
+> If filing an issue requires a connector label that does not exist yet, create it autonomously following the
+> convention above, then apply it to the issue. This overrides the `development:shared-issue-create` default "never
+> attempt to create missing labels" rule for connector `pkg:*` labels only.
+
 # Provider SDKs
 
 A provider package is a drop-in replacement for its vendor SDK: its value is a patched client working around API and
