@@ -869,7 +869,7 @@ describe("conformance", () => {
 	}
 
 
-	testClient<OpenAI>({
+	testClient<OpenAI, OpenAI.ChatCompletion>({
 
 		model,
 
@@ -931,6 +931,10 @@ describe("conformance", () => {
 
 		},
 
+		text,
+
+		json,
+
 		generation: usage => Response.json({
 			id: "test",
 			object: "chat.completion",
@@ -965,6 +969,10 @@ describe("conformance", () => {
 					message: { role: "assistant", content: null, refusal: null, tool_calls: [call] }
 				}]
 			}),
+
+		truncated: () => Response.json({ ...completion({ content: `{ "label": "unfin`, finish_reason: "length" }), model }),
+
+		malformed: () => Response.json({ ...completion({ content: `{ "label": ` }), model }),
 
 		limited: delay => Response.json({ error: { code: "rate_limit_exceeded" } }, {
 			status: 429, headers: { "retry-after-ms": `${delay}` }
@@ -1003,13 +1011,13 @@ describe("text", () => {
 
 	it.each(["length", "content_filter"] as const)("fails on a generation stopped for <%s>", async finish_reason => {
 
-		expect(() => text(completion({ finish_reason }))).toThrow(Error);
+		expect(() => text(completion({ finish_reason }))).toThrow(`incomplete generation with finish reason <${finish_reason}>`);
 
 	});
 
 	it.each([null, ""])("fails on a generation carrying output text <%j>", async content => {
 
-		expect(() => text(completion({ content }))).toThrow(Error);
+		expect(() => text(completion({ content }))).toThrow("incomplete generation with no output text");
 
 	});
 
@@ -1036,15 +1044,22 @@ describe("json", () => {
 
 	});
 
-	it("fails on a completion carrying no output text", async () => {
+	it("fails on a completion carrying no output text as incomplete rather than malformed", async () => {
 
-		expect(() => json(completion({ content: null }))).toThrow(Error);
+		expect(() => json(completion({ content: null }))).toThrow(/^incomplete generation with no output text$/);
+
+	});
+
+	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
+
+		expect(() => json(completion({ content: `{ "label": "unfin`, finish_reason: "length" })))
+			.toThrow(/^incomplete generation with finish reason <length>$/);
 
 	});
 
 	it("fails on output text that is not well-formed JSON", async () => {
 
-		expect(() => json(completion({ content: `{ "label": ` }))).toThrow(Error);
+		expect(() => json(completion({ content: `{ "label": ` }))).toThrow(/^malformed model response </);
 
 	});
 

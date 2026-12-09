@@ -34,8 +34,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or throws; no default applies in their place, and Google interactions naming an `agent` are exempt, as the API
   offers no output cap on them
 - `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
-- `createGoogleAI` clients reject a response carrying no output text with the error `missing output text with finish
-  reason <reason>`, in place of `empty generation <reason>`
+- The `text` and `json` extractors of both connectors share one error for a reply stopped before finishing,
+  `incomplete generation with finish reason <reason>`, and one for a reply carrying no output text, `incomplete
+  generation with no output text`. They replace `empty generation <reason>` on Google and `incomplete generation with
+  reason <reason>` on OpenAI ([#12](https://github.com/grafctory/llms/issues/12))
 
 ### Fixed
 
@@ -43,6 +45,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rather than ending silently with no final content, unless a single function is forced
 - `createGoogleAI` streamed function calling stops at `maximumRemoteCalls` and fails, rather than issuing one request
   beyond the limit and ending with function calls unresolved
+- `@grafctory/llms-google` `text` fails on a reply stopped for any finish reason other than `STOP`, such as
+  `MAX_TOKENS`, instead of returning its partial text as complete ([#12](https://github.com/grafctory/llms/issues/12))
+- The `json` extractors of both connectors fail on a reply cut short with an error naming its finish reason, rather
+  than one reporting malformed JSON ([#12](https://github.com/grafctory/llms/issues/12))
 
 ## [0.9.0](https://github.com/grafctory/llms/compare/v0.8.0...v0.9.0) - 2026-12-04
 

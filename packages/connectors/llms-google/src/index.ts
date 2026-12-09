@@ -37,6 +37,7 @@
 
 import {
 	type EmbedContentResponse,
+	FinishReason,
 	type GenerateContentParameters,
 	type GenerateContentResponse,
 	GoogleGenAI,
@@ -464,25 +465,39 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 /**
  * Extracts the output text of a Gemini API response.
  *
- * Thinking parts and function calls are skipped, so only the text generated for the caller is returned. A response
- * without output text is rejected with an error naming the finish reason of the response. The reason tells a generation
- * the model withheld, for instance for `RECITATION`, apart from a malformed payload.
+ * Thinking parts and function calls are skipped, so only the text generated for the caller is returned. Text the model
+ * stopped before finishing is never returned as complete. A response stating any finish reason other than `STOP` is
+ * rejected with an error naming that reason, even when it carries some text. The reason sets a reply cut short by the
+ * output budget (`MAX_TOKENS`) or withheld by a filter (`SAFETY`, `RECITATION`) apart from a malformed payload. A
+ * streamed chunk stating no finish reason yet is accepted, so the chunks of a stream can be read as they arrive.
  *
- * @param response The response of a `generateContent` request
+ * @param response The response of a `generateContent` request, or a chunk of a `generateContentStream` one
  *
  * @returns The trimmed output text of `response`, joining the text of multiple parts with blank lines
  *
- * @throws {@link !Error Error} If `response` carries no output text, naming the finish reason of the response
+ * @throws {@link !Error Error} If the model stopped `response` for any reason other than `STOP`, with an error naming
+ * that finish reason, or if `response` carries no output text, such as a finished reply made of function calls alone
  */
 export function text(response: GenerateContentResponse): string {
 
 	const candidate = response.candidates?.[0];
+	const reason = candidate?.finishReason;
 	const parts = (candidate?.content?.parts ?? []).filter(part => part.text && !part.thought);
 
-	return parts.length > 0 ? parts
-		.map(part => part.text)
-		.join("\n\n")
-		.trim() : error(`missing output text with finish reason <${candidate?.finishReason}>`);
+	if ( reason !== undefined && reason !== FinishReason.STOP ) {
+
+		throw new Error(`incomplete generation with finish reason <${reason}>`);
+
+	} else if ( parts.length === 0 ) {
+
+		throw new Error("incomplete generation with no output text");
+
+	} else {
+
+		return parts.map(part => part.text).join("\n\n").trim();
+
+	}
+
 }
 
 /**
@@ -497,8 +512,8 @@ export function text(response: GenerateContentResponse): string {
  *
  * @returns The JSON payload parsed from the output text of `response`
  *
- * @throws {@link !Error Error} If `response` carries no output text (see {@link text}), or if its text is not
- * well-formed JSON, for instance because the reply was cut short by an exhausted output budget
+ * @throws {@link !Error Error} If the model stopped `response` before finishing it, with the error of {@link text}
+ * naming the finish reason, if `response` carries no output text, or if its finished text is not well-formed JSON
  */
 export function json<T extends Value = Value>(response: GenerateContentResponse): T {
 

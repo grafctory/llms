@@ -22,7 +22,7 @@
  * transport answering with the wire responses the connector builds for it, so no model is ever reached.
  *
  * Connectors call {@link testClient} with a {@link ClientTestFixture} stating how to create their client, how to
- * issue requests through it, and how their provider shapes the responses the cases need.
+ * issue requests through it and read back their results, and how their provider shapes the responses the cases need.
  *
  * @example
  *
@@ -49,13 +49,14 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 /**
  * Connector under test.
  *
- * States how the suite creates the client of a connector, issues requests through it, and builds the wire responses
- * of its provider. Every request names {@link model}, and every client issues its requests through the transport the
+ * States how the suite creates the client of a connector, issues requests through it, extracts their results, and
+ * builds the wire responses of its provider. Every request names {@link model}, and every client issues its requests through the transport the
  * suite supplies, so the responses below are the only ones the client ever receives.
  *
  * @typeParam C The type of the client of the connector
+ * @typeParam R The type of the response to a request issued through {@link generate}
  */
-export type ClientTestFixture<C> = {
+export type ClientTestFixture<C, R> = {
 
 	/**
 	 * The model every request names.
@@ -77,9 +78,9 @@ export type ClientTestFixture<C> = {
 	 * @param client The client to issue the request through
 	 * @param labels The labels the request states for itself, in the form its provider takes them
 	 *
-	 * @returns A promise settling once the response is complete
+	 * @returns A promise settling with the response once it is complete
 	 */
-	readonly generate: (client: C, labels?: Labels) => Promise<unknown>
+	readonly generate: (client: C, labels?: Labels) => Promise<R>
 
 	/**
 	 * Issues a streamed request stating an output cap through a client.
@@ -111,6 +112,24 @@ export type ClientTestFixture<C> = {
 	readonly loop: (client: C, options: { readonly limit?: number, readonly stream: boolean }) => Promise<unknown>
 
 	/**
+	 * Extracts the output text of a response with the extractor of the connector.
+	 *
+	 * @param response The response to a request issued through {@link generate}
+	 *
+	 * @returns The output text of `response`
+	 */
+	readonly text: (response: R) => string
+
+	/**
+	 * Extracts the JSON payload of a response with the extractor of the connector.
+	 *
+	 * @param response The response to a request issued through {@link generate}
+	 *
+	 * @returns The JSON payload parsed from the output text of `response`
+	 */
+	readonly json: (response: R) => unknown
+
+	/**
 	 * Creates the response to a request, stating its usage.
 	 */
 	readonly generation: (usage: Usage) => Response
@@ -126,6 +145,17 @@ export type ClientTestFixture<C> = {
 	 * @param stream Whether the response is streamed
 	 */
 	readonly calling: (stream: boolean) => Response
+
+	/**
+	 * Creates the response to a request cut short by an exhausted output budget halfway through a JSON payload. The
+	 * response states the finish reason the provider of the connector gives to a reply cut short this way.
+	 */
+	readonly truncated: () => Response
+
+	/**
+	 * Creates the response to a request the model finished normally, carrying output text that is not well-formed JSON.
+	 */
+	readonly malformed: () => Response
 
 	/**
 	 * Creates a rejection over the rate quota, advertising the delay the request is to be resumed after.
@@ -150,10 +180,11 @@ export type ClientTestFixture<C> = {
  * Registers the cases of each shared guarantee with Vitest, so call it within a `describe` block of a test module.
  *
  * @typeParam C The type of the client of the connector
+ * @typeParam R The type of the response to a request issued through the client
  *
  * @param fixture The connector under test
  */
-export function testClient<C>(fixture: ClientTestFixture<C>): void {
+export function testClient<C, R>(fixture: ClientTestFixture<C, R>): void {
 
 	const { model } = fixture;
 	const usage: Usage = { input: 10, output: 5, reasoning: 3 };
@@ -351,6 +382,34 @@ export function testClient<C>(fixture: ClientTestFixture<C>): void {
 			await expect(fixture.loop(fixture.client({ fetch }), { limit: 2, stream })).rejects.toThrow(/2/);
 
 			expect(fetch).toHaveBeenCalledTimes(2);
+
+		});
+
+	});
+
+	describe("complete results", () => {
+
+		it("fails text on a response cut short by the output budget, naming its finish reason", async () => {
+
+			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
+
+			expect(() => fixture.text(response)).toThrow(/^incomplete generation with finish reason <\w+>$/);
+
+		});
+
+		it("fails json on a response cut short by the output budget as incomplete rather than malformed", async () => {
+
+			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
+
+			expect(() => fixture.json(response)).toThrow(/^incomplete generation with finish reason <\w+>$/);
+
+		});
+
+		it("fails json on a finished response carrying text that is not well-formed JSON as malformed", async () => {
+
+			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.malformed()) }));
+
+			expect(() => fixture.json(response)).toThrow(/^malformed model response </);
 
 		});
 

@@ -1129,7 +1129,7 @@ describe("conformance", () => {
 	}
 
 
-	testClient<GoogleGenAI>({
+	testClient<GoogleGenAI, GenerateContentResponse>({
 
 		model,
 
@@ -1157,6 +1157,10 @@ describe("conformance", () => {
 			}
 		}, stream),
 
+		text: output,
+
+		json,
+
 		generation: usage => Response.json({ ...candidate({ text: "prose" }), usageMetadata: metadata(usage) }),
 
 		chunks: usage => events(
@@ -1165,6 +1169,14 @@ describe("conformance", () => {
 		),
 
 		calling: stream => stream ? events(candidate(call)) : Response.json(candidate(call)),
+
+		truncated: () => Response.json({
+			candidates: [{ content: { role: "model", parts: [{ text: `{ "label": "unfin` }] }, finishReason: "MAX_TOKENS" }]
+		}),
+
+		malformed: () => Response.json({
+			candidates: [{ content: { role: "model", parts: [{ text: `{ "label": ` }] }, finishReason: "STOP" }]
+		}),
 
 		limited: delay => Response.json({
 			error: {
@@ -1198,15 +1210,38 @@ describe("text", () => {
 
 	});
 
+	it("extracts the output text of a streamed chunk stating no finish reason yet", async () => {
+
+		expect(output(Object.assign(new GenerateContentResponse(), {
+			candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }]
+		}))).toBe("pro");
+
+	});
+
 	it("fails on a generation carrying no output text, naming the reason it was withheld", async () => {
 
-		expect(() => output(generated({ finishReason: FinishReason.RECITATION }))).toThrow(/RECITATION/);
+		expect(() => output(generated({ finishReason: FinishReason.RECITATION })))
+			.toThrow("incomplete generation with finish reason <RECITATION>");
+
+	});
+
+	it.each([FinishReason.MAX_TOKENS, FinishReason.SAFETY])("fails on a generation stopped for <%s> with partial text", async finishReason => {
+
+		expect(() => output(generated({ parts: [{ text: "partial" }], finishReason })))
+			.toThrow(`incomplete generation with finish reason <${finishReason}>`);
+
+	});
+
+	it("fails on a finished generation carrying no output text", async () => {
+
+		expect(() => output(generated({}))).toThrow("incomplete generation with no output text");
 
 	});
 
 	it("fails on a response carrying no candidate", async () => {
 
-		expect(() => output(Object.assign(new GenerateContentResponse(), { candidates: [] }))).toThrow(Error);
+		expect(() => output(Object.assign(new GenerateContentResponse(), { candidates: [] })))
+			.toThrow("incomplete generation with no output text");
 
 	});
 
@@ -1220,15 +1255,23 @@ describe("json", () => {
 
 	});
 
-	it("fails on a generation carrying no output text as empty rather than malformed", async () => {
+	it("fails on a generation withheld without output text as incomplete rather than malformed", async () => {
 
-		expect(() => json(generated({ finishReason: FinishReason.RECITATION }))).toThrow(/RECITATION/);
+		expect(() => json(generated({ finishReason: FinishReason.RECITATION })))
+			.toThrow(/^incomplete generation with finish reason <RECITATION>$/);
+
+	});
+
+	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
+
+		expect(() => json(generated({ parts: [{ text: `{ "label": "unfin` }], finishReason: FinishReason.MAX_TOKENS })))
+			.toThrow(/^incomplete generation with finish reason <MAX_TOKENS>$/);
 
 	});
 
 	it("fails on output text that is not well-formed JSON", async () => {
 
-		expect(() => json(generated({ parts: [{ text: `{ "label": ` }] }))).toThrow(Error);
+		expect(() => json(generated({ parts: [{ text: `{ "label": ` }] }))).toThrow(/^malformed model response </);
 
 	});
 

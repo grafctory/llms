@@ -350,11 +350,16 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 /**
  * Extracts the output text of a chat completion.
  *
+ * Text the model stopped before finishing is never returned as complete. A completion cut short by the output budget
+ * (`length`) or withheld by a filter (`content_filter`) is rejected with an error naming that finish reason. A refusal
+ * is rejected with an error quoting it. Neither error can be mistaken for one reporting a malformed payload.
+ *
  * @param completion The completion of a `chat.completions.create` request
  *
  * @returns The trimmed output text of the first choice of `completion`
  *
- * @throws {@link !Error Error} If `completion` has no choice, or the model refused or stopped before finishing its text
+ * @throws {@link !Error Error} If the model refused `completion` or stopped it before finishing, or if `completion` has
+ * no choice or carries no output text, such as a finished reply made of tool calls alone
  */
 export function text(completion: OpenAI.ChatCompletion): string {
 
@@ -366,7 +371,7 @@ export function text(completion: OpenAI.ChatCompletion): string {
 
 	} else if ( finish_reason === "length" || finish_reason === "content_filter" ) {
 
-		throw new Error(`incomplete generation with reason <${finish_reason}>`);
+		throw new Error(`incomplete generation with finish reason <${finish_reason}>`);
 
 	} else if ( !content ) {
 
@@ -396,13 +401,16 @@ export function text(completion: OpenAI.ChatCompletion): string {
  *
  * @returns The JSON payload parsed from the output text of `completion`
  *
- * @throws {@link !Error Error} If `completion` carries no output text (see {@link text}) or malformed JSON
+ * @throws {@link !Error Error} If the model refused or stopped `completion` before finishing, with the error of
+ * {@link text} naming the cause, if `completion` has no output text, or if its finished text is not well-formed JSON
  */
 export function json<T extends Value = Value>(completion: OpenAI.ChatCompletion): T {
 
+	const output = text(completion);
+
 	try {
 
-		return JSON.parse(text(completion), function (this: unknown, _key, value) {
+		return JSON.parse(output, function (this: unknown, _key, value) {
 			return value === null && !isArray(this) ? undefined : value;
 		});
 
