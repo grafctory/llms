@@ -40,10 +40,13 @@ npm install @grafctory/llms  # this package
 |------------------------------------|------------------------|
 | [@grafctory/llms/vectors][vectors] | Embedding vectors      |
 | [@grafctory/llms/labels][labels]   | Model cost attribution |
+| [@grafctory/llms/budgets][budgets] | Output budgets         |
 
 [vectors]: https://grafctory.github.io/llms/modules/_grafctory_llms.vectors.html
 
 [labels]: https://grafctory.github.io/llms/modules/_grafctory_llms.labels.html
+
+[budgets]: https://grafctory.github.io/llms/modules/_grafctory_llms.budgets.html
 
 # Support
 

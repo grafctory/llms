@@ -17,6 +17,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `@grafctory/llms-suite`, a conformance suite connector packages run to hold their client to the guarantees shared
   by every connector, without reaching a model ([#13](https://github.com/grafctory/llms/issues/13))
 - `@grafctory/llms/labels`, holding the `Labels` and `Usage` types and the cost attribution log contract
+- `@grafctory/llms/budgets`, sizing the output cap of a model call on the length of its input, between a reserve and
+  a ceiling the task states once ([#14](https://github.com/grafctory/llms/issues/14))
 
 ### Changed
 

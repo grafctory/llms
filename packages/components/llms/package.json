@@ -34,6 +34,10 @@
     "./labels": {
       "@grafctory/source": "./src/labels.ts",
       "default": "./dist/labels.js"
+    },
+    "./budgets": {
+      "@grafctory/source": "./src/budgets.ts",
+      "default": "./dist/budgets.js"
     }
   },
   "files": [
