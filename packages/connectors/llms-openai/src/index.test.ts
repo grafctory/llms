@@ -392,7 +392,11 @@ describe("createOpenAI", () => {
 
 		it.each([null, "undocumented_billing_code"])("hands over a billing rejection by its type with code <%s>", async code => {
 
-			const dispatch = transport(rejection({ type: "insufficient_quota", code, headers: { "retry-after-ms": "10" } }));
+			const dispatch = transport(rejection({
+				type: "insufficient_quota",
+				code,
+				headers: { "retry-after-ms": "10" }
+			}));
 
 			await expect(chat(dispatch)).rejects.toThrow(RateLimitError);
 			expect(dispatch).toHaveBeenCalledTimes(1);
@@ -602,7 +606,11 @@ describe("createOpenAI", () => {
 		}>([
 			{
 				label: "chat completion stating max_completion_tokens",
-				issue: openai => openai.chat.completions.create({ model: "gpt-test", messages, max_completion_tokens: 256 })
+				issue: openai => openai.chat.completions.create({
+					model: "gpt-test",
+					messages,
+					max_completion_tokens: 256
+				})
 			},
 			{
 				label: "chat completion stating max_tokens",
@@ -665,7 +673,11 @@ describe("createOpenAI", () => {
 
 				const dispatch = transport();
 
-				const request = createOpenAI({ apiKey: "test", maxRetries: 2, fetch: dispatch }).beta.agents.sessions.create({
+				const request = createOpenAI({
+					apiKey: "test",
+					maxRetries: 2,
+					fetch: dispatch
+				}).beta.agents.sessions.create({
 					environment: { type: "none" },
 					agent: { model: "gpt-test" },
 					input: "query",
@@ -1111,7 +1123,13 @@ describe("createOpenAI", () => {
 				await collect(await openai.beta.agents.sessions.events.stream("session"));
 				await openai.beta.agents.sessions.turns.retrieve("turn", { session_id: "session" });
 
-				expect(usages()).toEqual([{ model: "gpt-test", labels: { job: "load" }, input: 10, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gpt-test",
+					labels: { job: "load" },
+					input: 10,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1163,7 +1181,13 @@ describe("createOpenAI", () => {
 				await openai.beta.agents.sessions.retrieve("session");
 				await openai.beta.agents.sessions.turns.retrieve("turn", { session_id: "session" });
 
-				expect(usages()).toEqual([{ model: "gpt-other", labels: { job: "load" }, input: 10, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gpt-other",
+					labels: { job: "load" },
+					input: 10,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1194,7 +1218,13 @@ describe("createOpenAI", () => {
 				await retrieve();
 				await retrieve();
 
-				expect(usages()).toEqual([{ model: "gpt-test", labels: { job: "load" }, input: 10, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gpt-test",
+					labels: { job: "load" },
+					input: 10,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1301,7 +1331,13 @@ describe("createOpenAI", () => {
 
 				await client(dispatch, { job: "load" }).responses.retrieve("background");
 
-				expect(usages()).toEqual([{ model: "gpt-other", labels: { job: "load" }, input: 10, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gpt-other",
+					labels: { job: "load" },
+					input: 10,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1422,8 +1458,18 @@ describe("createOpenAI", () => {
 
 			const openai = client(dispatch, labels);
 
-			await openai.chat.completions.create({ model: "gpt-test", max_completion_tokens: 256, messages, store: true });
-			await openai.chat.completions.create({ model: "gpt-test", max_completion_tokens: 256, messages, store: true });
+			await openai.chat.completions.create({
+				model: "gpt-test",
+				max_completion_tokens: 256,
+				messages,
+				store: true
+			});
+			await openai.chat.completions.create({
+				model: "gpt-test",
+				max_completion_tokens: 256,
+				messages,
+				store: true
+			});
 
 			expect(payloads(dispatch).map(({ metadata }) => metadata)).toEqual([{ job: "one" }, { job: "two" }]);
 
@@ -1572,7 +1618,11 @@ describe("conformance", () => {
 	 */
 	function chunk(delta: object, finish_reason: null | string = null) {
 		return {
-			id: "test", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta, finish_reason }]
+			id: "test",
+			object: "chat.completion.chunk",
+			created: 0,
+			model,
+			choices: [{ index: 0, delta, finish_reason }]
 		};
 	}
 
@@ -1590,7 +1640,11 @@ describe("conformance", () => {
 
 		model,
 
-		client: ({ fetch, labels }) => createOpenAI({ apiKey: "test", maxRetries: 0, fetch, ...(labels ? { labels } : {}) }),
+		client: ({ fetch, labels }) => createOpenAI({
+			apiKey: "test",
+			maxRetries: 0,
+			fetch, ...(labels ? { labels } : {})
+		}),
 
 		generate: (client, labels) => client.chat.completions.create({
 			model,
@@ -1633,7 +1687,11 @@ describe("conformance", () => {
 				tools: [{
 					type: "function" as const,
 					function: {
-						name: "lookup", description: "", parameters: {}, function: async () => "result", parse: JSON.parse
+						name: "lookup",
+						description: "",
+						parameters: {},
+						function: async () => "result",
+						parse: JSON.parse
 					}
 				}]
 			};
@@ -1687,7 +1745,10 @@ describe("conformance", () => {
 				}]
 			}),
 
-		truncated: () => Response.json({ ...completion({ content: `{ "label": "unfin`, finish_reason: "length" }), model }),
+		truncated: () => Response.json({
+			...completion({ content: `{ "label": "unfin`, finish_reason: "length" }),
+			model
+		}),
 
 		malformed: () => Response.json({ ...completion({ content: `{ "label": ` }), model }),
 

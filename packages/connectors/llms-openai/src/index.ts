@@ -61,6 +61,7 @@ import { report } from "@grafctory/tape";
 import { type ClientOptions, OpenAI } from "openai";
 import type { RunnerOptions } from "openai/lib/AbstractChatCompletionRunner";
 
+
 export * from "openai";
 export { default } from "openai";
 export { CompletionError } from "@grafctory/llms/usage";
@@ -633,7 +634,10 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
  */
 export function text(completion: OpenAI.ChatCompletion): string {
 
-	const { finish_reason, message: { content, refusal } } = completion.choices[0] ?? error("missing completion choice");
+	const {
+		finish_reason,
+		message: { content, refusal }
+	} = completion.choices[0] ?? error("missing completion choice");
 
 	if ( refusal ) {
 
@@ -822,7 +826,7 @@ function bounded(
 
 		await afterCompletion?.(completion, runner);
 
-		const turns = runner.messages.filter(({ role }) => role === "assistant").length - initial;
+		const turns = runner.messages.filter(({ role }) => role === "assistant").length-initial;
 		const pending = (completion.choices[0]?.message.tool_calls?.length ?? 0) > 0;
 
 		return !forced && pending && turns >= maxChatCompletions

@@ -350,7 +350,10 @@ export function testClient<C, R>(fixture: ClientTestFixture<C, R>): void {
 
 			const fetch = transport(() => fixture.generation(usage));
 
-			await fixture.generate(fixture.client({ fetch, labels: { job: "client", team: "data" } }), { job: "request" });
+			await fixture.generate(fixture.client({
+				fetch,
+				labels: { job: "client", team: "data" }
+			}), { job: "request" });
 
 			expect(usages()).toEqual([expect.objectContaining({ labels: { job: "request", team: "data" } })]);
 

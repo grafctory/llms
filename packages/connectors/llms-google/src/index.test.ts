@@ -216,7 +216,10 @@ describe("createGoogleAI", () => {
 				message: "quota exhausted",
 				status: "RESOURCE_EXHAUSTED",
 				details: [
-					...(violations.length ? [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations }] : []),
+					...(violations.length ? [{
+						"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+						violations
+					}] : []),
 					...(retryDelay ? [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }] : [])
 				]
 			}
@@ -462,7 +465,10 @@ describe("createGoogleAI", () => {
 
 			const dispatch = transport(unavailable(), interaction());
 
-			const response = await client(dispatch).interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
+			const response = await client(dispatch).interactions.create({
+				model: "gemini-3-flash",
+				input: "query", ...capped
+			});
 
 			expect(dispatch).toHaveBeenCalledTimes(2);
 			expect(response.status).toBe("completed");
@@ -832,15 +838,35 @@ describe("createGoogleAI", () => {
 			return sink.mock.calls.map(([{ properties }]) => properties).filter(properties => "input" in properties);
 		}
 
-		const spent = { total_input_tokens: 10, total_tool_use_tokens: 1, total_output_tokens: 2, total_thought_tokens: 3 };
+		const spent = {
+			total_input_tokens: 10,
+			total_tool_use_tokens: 1,
+			total_output_tokens: 2,
+			total_thought_tokens: 3
+		};
 
 		it("logs the model, labels and token usage of a request, labels included on the Gemini Developer API", async () => {
 
 			await client(transport(generation({
-				usage: { promptTokenCount: 10, toolUsePromptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 3 }
-			})), { labels: { job: "load" } }).models.generateContent({ model: "gemini-3-flash", contents: "query", config: cap });
+				usage: {
+					promptTokenCount: 10,
+					toolUsePromptTokenCount: 1,
+					candidatesTokenCount: 2,
+					thoughtsTokenCount: 3
+				}
+			})), { labels: { job: "load" } }).models.generateContent({
+				model: "gemini-3-flash",
+				contents: "query",
+				config: cap
+			});
 
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+			expect(usages()).toEqual([{
+				model: "gemini-3-flash",
+				labels: { job: "load" },
+				input: 11,
+				output: 5,
+				reasoning: 3
+			}]);
 
 		});
 
@@ -891,7 +917,10 @@ describe("createGoogleAI", () => {
 		it("logs a streamed generation once it completes", async () => {
 
 			const chunks = await client(transport(events(
-				{ candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }], usageMetadata: { promptTokenCount: 10 } },
+				{
+					candidates: [{ content: { role: "model", parts: [{ text: "pro" }] } }],
+					usageMetadata: { promptTokenCount: 10 }
+				},
 				{
 					candidates: [{ content: { role: "model", parts: [{ text: "se" }] } }],
 					usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 }
@@ -909,7 +938,13 @@ describe("createGoogleAI", () => {
 			await client(transport(interaction({ usage: spent })), { labels: { job: "load" } })
 				.interactions.create({ model: "gemini-3-flash", input: "query", ...capped });
 
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+			expect(usages()).toEqual([{
+				model: "gemini-3-flash",
+				labels: { job: "load" },
+				input: 11,
+				output: 5,
+				reasoning: 3
+			}]);
 
 		});
 
@@ -926,7 +961,10 @@ describe("createGoogleAI", () => {
 
 			const stream = await client(transport(events(
 				{ event_type: "interaction.created", interaction: { id: "interaction", status: "in_progress" } },
-				{ event_type: "interaction.completed", interaction: { id: "interaction", status: "completed", usage: spent } }
+				{
+					event_type: "interaction.completed",
+					interaction: { id: "interaction", status: "completed", usage: spent }
+				}
 			))).interactions.create({ model: "gemini-3-flash", input: "query", ...capped, stream: true });
 
 			await collect(stream);
@@ -956,7 +994,13 @@ describe("createGoogleAI", () => {
 			await ai.interactions.get("interaction");
 			await ai.interactions.get("interaction");
 
-			expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
+			expect(usages()).toEqual([{
+				model: "gemini-3-flash",
+				labels: { job: "one" },
+				input: 11,
+				output: 5,
+				reasoning: 3
+			}]);
 
 		});
 
@@ -993,7 +1037,11 @@ describe("createGoogleAI", () => {
 
 			}
 
-			const update = { event_type: "interaction.status_update", interaction_id: "interaction", status: "in_progress" };
+			const update = {
+				event_type: "interaction.status_update",
+				interaction_id: "interaction",
+				status: "in_progress"
+			};
 
 			const completed = {
 				event_type: "interaction.completed",
@@ -1055,7 +1103,13 @@ describe("createGoogleAI", () => {
 
 				await (await created({ job: "load" })).interactions.get("interaction");
 
-				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gemini-3-flash",
+					labels: { job: "load" },
+					input: 11,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1095,7 +1149,13 @@ describe("createGoogleAI", () => {
 				await collect(connection.receive());
 				await ai.interactions.get("interaction");
 
-				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "one" }, input: 11, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gemini-3-flash",
+					labels: { job: "one" },
+					input: 11,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1118,7 +1178,13 @@ describe("createGoogleAI", () => {
 
 				send({ ...completed, interaction: { ...completed.interaction, model: "gemini-3-flash" } });
 
-				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gemini-3-flash",
+					labels: { job: "load" },
+					input: 11,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1139,7 +1205,11 @@ describe("createGoogleAI", () => {
 			});
 
 			it.each([
-				{ label: "batched", data: JSON.stringify({ events: [update, completed] }), events: [update, completed] },
+				{
+					label: "batched",
+					data: JSON.stringify({ events: [update, completed] }),
+					events: [update, completed]
+				},
 				{ label: "binary", data: new TextEncoder().encode(JSON.stringify(completed)), events: [completed] }
 			])("relays and logs the events of $label frames", async ({ data, events }) => {
 
@@ -1171,7 +1241,13 @@ describe("createGoogleAI", () => {
 
 				resumed.send(completed);
 
-				expect(usages()).toEqual([{ model: "gemini-3-flash", labels: { job: "load" }, input: 11, output: 5, reasoning: 3 }]);
+				expect(usages()).toEqual([{
+					model: "gemini-3-flash",
+					labels: { job: "load" },
+					input: 11,
+					output: 5,
+					reasoning: 3
+				}]);
 
 			});
 
@@ -1464,7 +1540,10 @@ describe("conformance", () => {
 		calling: stream => stream ? events(candidate(call)) : Response.json(candidate(call)),
 
 		truncated: () => Response.json({
-			candidates: [{ content: { role: "model", parts: [{ text: `{ "label": "unfin` }] }, finishReason: "MAX_TOKENS" }]
+			candidates: [{
+				content: { role: "model", parts: [{ text: `{ "label": "unfin` }] },
+				finishReason: "MAX_TOKENS"
+			}]
 		}),
 
 		malformed: () => Response.json({

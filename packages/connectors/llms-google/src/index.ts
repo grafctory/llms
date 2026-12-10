@@ -400,7 +400,9 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 	 * @returns The response to `request`, resumed as many times as the rate quota requires; a 400 response if the
 	 *          request generates tokens and states no output cap, in which case it never reaches the model
 	 */
-	async function governed(url: string, route: Exclude<Route, { readonly kind: "poll" }>, request: RequestInit): Promise<Response> {
+	async function governed(url: string, route: Exclude<Route, {
+		readonly kind: "poll"
+	}>, request: RequestInit): Promise<Response> {
 
 		const text = request.body;
 		const payload: unknown = isString(text) ? safe(() => JSON.parse(text)) : undefined;
