@@ -15,7 +15,7 @@
  */
 
 import type { Lazy } from "@grafctory/core";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import { CompletionError, type Labels, type Usage } from "@grafctory/llms/usage";
 import { testClient } from "@grafctory/llms-suite";
 import * as sdk from "openai";
 import { BadRequestError, type OpenAI, OpenAIError, RateLimitError, toFile } from "openai";
@@ -1718,17 +1718,22 @@ describe("text", () => {
 
 	});
 
-	it("fails on a refused generation", async () => {
+	it("fails on a refused generation as refused rather than incomplete", async () => {
 
-		expect(() => text(completion({ content: null, refusal: "refused" }))).toThrow(Error);
+		expect(() => text(completion({ content: null, refusal: "refused" })))
+			.toThrow(expect.objectContaining({ constructor: Error }));
 
 	});
 
 	// ;(cast) the literal types are consumed as finish reasons of the SDK completion type
 
-	it.each(["length", "content_filter"] as const)("fails on a generation stopped for <%s>", async finish_reason => {
+	it.each([
+		["length", "budget"],
+		["content_filter", "filter"]
+	] as const)("fails on a generation stopped for <%s> as incomplete of kind <%s>", async (finish_reason, kind) => {
 
-		expect(() => text(completion({ finish_reason }))).toThrow(`interrupted generation with finish reason <${finish_reason}>`);
+		expect(() => text(completion({ finish_reason })))
+			.toThrow(expect.objectContaining({ constructor: CompletionError, reason: finish_reason, kind }));
 
 	});
 
@@ -1767,10 +1772,10 @@ describe("json", () => {
 
 	});
 
-	it("fails on a generation cut short by the output budget as interrupted rather than malformed", async () => {
+	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
 
 		expect(() => json(completion({ content: `{ "label": "unfin`, finish_reason: "length" })))
-			.toThrow(/^interrupted generation with finish reason <length>$/);
+			.toThrow(expect.objectContaining({ constructor: CompletionError, reason: "length", kind: "budget" }));
 
 	});
 
@@ -1815,6 +1820,16 @@ describe("openai", () => {
 	it("re-exports the whole SDK surface", async () => {
 
 		expect(connectors).toMatchObject(sdk);
+
+	});
+
+});
+
+describe("@grafctory/llms", () => {
+
+	it("re-exports the incomplete answer rejection", async () => {
+
+		expect(connectors.CompletionError).toBe(CompletionError);
 
 	});
 

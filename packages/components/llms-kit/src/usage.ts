@@ -17,14 +17,14 @@
 /**
  * Model usage logging.
  *
- * Lets a model connector honour the cost attribution contract of `@grafctory/llms/labels`. The connector reads the
+ * Lets a model connector honour the cost attribution contract of `@grafctory/llms/usage`. The connector reads the
  * labels a caller states on a request, then logs the usage of each request it issues under those labels.
  *
  * @module
  */
 
 import { isObject, isString } from "@grafctory/core";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import type { Labels, Usage } from "@grafctory/llms/usage";
 import { log } from "@grafctory/tape";
 
 

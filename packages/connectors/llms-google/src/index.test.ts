@@ -17,6 +17,7 @@
 import * as sdk from "@google/genai";
 import {
 	ApiError,
+	BlockedReason,
 	type CallableTool,
 	EmbedContentResponse,
 	FinishReason,
@@ -28,7 +29,7 @@ import {
 	type Part
 } from "@google/genai";
 import type { Lazy } from "@grafctory/core";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import { CompletionError, type Labels, type Usage } from "@grafctory/llms/usage";
 import { testClient } from "@grafctory/llms-suite";
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
@@ -1510,17 +1511,65 @@ describe("text", () => {
 
 	});
 
-	it("fails on a generation carrying no output text, naming the reason it was withheld", async () => {
+	// ;(cast) the literal types are consumed as completion error kinds
 
-		expect(() => output(generated({ finishReason: FinishReason.RECITATION })))
-			.toThrow("interrupted generation with finish reason <RECITATION>");
+	it.each([
+		[FinishReason.MAX_TOKENS, "budget"],
+		[FinishReason.SAFETY, "filter"]
+	] as const)("fails on a generation stopped for <%s> with partial text as incomplete of kind <%s>", async (finishReason, kind) => {
+
+		expect(() => output(generated({ parts: [{ text: "partial" }], finishReason })))
+			.toThrow(expect.objectContaining({ constructor: CompletionError, reason: finishReason, kind }));
 
 	});
 
-	it.each([FinishReason.MAX_TOKENS, FinishReason.SAFETY])("fails on a generation stopped for <%s> with partial text", async finishReason => {
+	describe("completion error kinds", () => {
 
-		expect(() => output(generated({ parts: [{ text: "partial" }], finishReason })))
-			.toThrow(`interrupted generation with finish reason <${finishReason}>`);
+		// ;(cast) the literal types are consumed as completion error kinds; the unknown reason stands for a finish reason
+		// added by a later SDK release
+
+		it.each([
+			[FinishReason.MAX_TOKENS, "budget"],
+			[FinishReason.SAFETY, "filter"],
+			[FinishReason.RECITATION, "filter"],
+			[FinishReason.BLOCKLIST, "filter"],
+			[FinishReason.PROHIBITED_CONTENT, "filter"],
+			[FinishReason.SPII, "filter"],
+			[FinishReason.IMAGE_SAFETY, "filter"],
+			[FinishReason.IMAGE_PROHIBITED_CONTENT, "filter"],
+			[FinishReason.IMAGE_RECITATION, "filter"],
+			[FinishReason.MODEL_ARMOR, "filter"],
+			[FinishReason.LANGUAGE, "other"],
+			[FinishReason.OTHER, "other"],
+			[FinishReason.MALFORMED_FUNCTION_CALL, "other"],
+			[FinishReason.FINISH_REASON_UNSPECIFIED, "other"],
+			["FUTURE_REASON" as FinishReason, "other"]
+		] as const)("classifies finish reason <%s> as <%s>", async (finishReason, kind) => {
+
+			expect(() => output(generated({ finishReason })))
+				.toThrow(expect.objectContaining({ constructor: CompletionError, reason: finishReason, kind }));
+
+		});
+
+		// ;(cast) the literal types are consumed as completion error kinds; the unknown reason stands for a block reason
+		// added by a later SDK release
+
+		it.each([
+			[BlockedReason.SAFETY, "filter"],
+			[BlockedReason.BLOCKLIST, "filter"],
+			[BlockedReason.PROHIBITED_CONTENT, "filter"],
+			[BlockedReason.IMAGE_SAFETY, "filter"],
+			[BlockedReason.MODEL_ARMOR, "filter"],
+			[BlockedReason.JAILBREAK, "filter"],
+			[BlockedReason.OTHER, "other"],
+			[BlockedReason.BLOCKED_REASON_UNSPECIFIED, "other"],
+			["FUTURE_REASON" as BlockedReason, "other"]
+		] as const)("classifies a prompt blocked for <%s> as <%s>", async (blockReason, kind) => {
+
+			expect(() => output(Object.assign(new GenerateContentResponse(), { promptFeedback: { blockReason } })))
+				.toThrow(expect.objectContaining({ constructor: CompletionError, reason: blockReason, kind }));
+
+		});
 
 	});
 
@@ -1547,17 +1596,17 @@ describe("json", () => {
 
 	});
 
-	it("fails on a generation withheld without output text as interrupted rather than malformed", async () => {
+	it("fails on a generation withheld without output text as incomplete rather than malformed", async () => {
 
 		expect(() => json(generated({ finishReason: FinishReason.RECITATION })))
-			.toThrow(/^interrupted generation with finish reason <RECITATION>$/);
+			.toThrow(expect.objectContaining({ constructor: CompletionError, reason: "RECITATION", kind: "filter" }));
 
 	});
 
-	it("fails on a generation cut short by the output budget as interrupted rather than malformed", async () => {
+	it("fails on a generation cut short by the output budget as incomplete rather than malformed", async () => {
 
 		expect(() => json(generated({ parts: [{ text: `{ "label": "unfin` }], finishReason: FinishReason.MAX_TOKENS })))
-			.toThrow(/^interrupted generation with finish reason <MAX_TOKENS>$/);
+			.toThrow(expect.objectContaining({ constructor: CompletionError, reason: "MAX_TOKENS", kind: "budget" }));
 
 	});
 
@@ -1595,6 +1644,16 @@ describe("@google/genai", () => {
 	it("re-exports the whole SDK surface", async () => {
 
 		expect(connectors).toMatchObject(sdk);
+
+	});
+
+});
+
+describe("@grafctory/llms", () => {
+
+	it("re-exports the incomplete answer rejection", async () => {
+
+		expect(connectors.CompletionError).toBe(CompletionError);
 
 	});
 

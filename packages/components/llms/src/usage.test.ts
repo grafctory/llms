@@ -15,8 +15,32 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { budget, type Limits } from "./budgets.js";
+import { budget, CompletionError, type Limits } from "./usage.js";
 
+
+describe("CompletionError", () => {
+
+	it("is an error", async () => {
+		expect(new CompletionError("budget", "MAX_TOKENS")).toBeInstanceOf(Error);
+	});
+
+	it("names itself after its class in logs and stack traces", async () => {
+		expect(new CompletionError("budget", "MAX_TOKENS").name).toBe("CompletionError");
+	});
+
+	it("exposes the kind of failure", async () => {
+		expect(new CompletionError("other", "LANGUAGE").kind).toBe("other");
+	});
+
+	it("exposes the reason as the provider states it", async () => {
+		expect(new CompletionError("filter", "content_filter").reason).toBe("content_filter");
+	});
+
+	it("names the kind and the reason in its message", async () => {
+		expect(new CompletionError("budget", "length").message).toBe("incomplete generation of kind <budget> with reason <length>");
+	});
+
+});
 
 describe("budget", () => {
 
@@ -27,6 +51,10 @@ describe("budget", () => {
 	};
 
 	describe("reserve", () => {
+
+		it("grants the reserve alone to a call given no text at all", async () => {
+			expect(budget(limits, undefined)).toBe(1024);
+		});
 
 		it("grants the reserve alone to a call given no texts", async () => {
 			expect(budget(limits, [])).toBe(1024);
@@ -50,6 +78,14 @@ describe("budget", () => {
 
 		it("sums the texts a call is given", async () => {
 			expect(budget(limits, ["x".repeat(400), "x".repeat(600)])).toBe(1024+750);
+		});
+
+		it("budgets a lone text", async () => {
+			expect(budget(limits, "x".repeat(1000))).toBe(1024+750);
+		});
+
+		it("sums the texts of any iterable", async () => {
+			expect(budget(limits, new Set(["x".repeat(400), "y".repeat(600)]))).toBe(1024+750);
 		});
 
 		it("rounds a fractional share up, leaving no character unbudgeted", async () => {

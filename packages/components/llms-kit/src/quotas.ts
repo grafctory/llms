@@ -64,7 +64,7 @@ export type Quota = {
 	 * @param request The request to submit, issued anew on every attempt
 	 * @param recover The recovery deciding whether a rejection is retried: returns the delay in ms the request is to
 	 *                be retried after, 0 leaving the pace to the throttle, or undefined to give up with the rejection;
-	 *                if omitted, a {@link Limited} rejection is retried after the delay it states, and any other ends it
+	 *                if omitted, a {@link QuotaError} is retried after the delay it states, and any other error ends it
 	 *
 	 * @returns The value `request` resolves to, once an attempt succeeds
 	 *
@@ -97,7 +97,12 @@ export type Quota = {
  * after the delay the provider advertises instead of failing it. A request raises it only where it knows the rejection
  * can be recovered from, and the quota consumes it, so it never reaches the caller of {@link Quota.submit}.
  */
-export class Limited extends Error {
+export class QuotaError extends Error {
+
+	/**
+	 * The name logs and stack traces show for the error.
+	 */
+	override readonly name = "QuotaError";
 
 	/**
 	 * The delay in ms the request is to be retried after, or 0 to leave the pace to the throttle.
@@ -166,7 +171,7 @@ export function createQuota(model: string): Quota {
 
 	function submit<V>(
 		request: () => Promise<V>,
-		recover: (error: unknown) => Optional<number> = error => error instanceof Limited ? error.delay : undefined
+		recover: (error: unknown) => Optional<number> = error => error instanceof QuotaError ? error.delay : undefined
 	): Promise<V> {
 
 		return pace.throttle.retry(request, {

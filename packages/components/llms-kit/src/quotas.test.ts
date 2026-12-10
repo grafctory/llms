@@ -16,8 +16,16 @@
 
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQuota, Limited, type Quota } from "./quotas.js";
+import { createQuota, QuotaError, type Quota } from "./quotas.js";
 
+
+describe("QuotaError", () => {
+
+	it("names itself after its class in logs and stack traces", async () => {
+		expect(new QuotaError(0).name).toBe("QuotaError");
+	});
+
+});
 
 describe("createQuota", () => {
 
@@ -83,7 +91,7 @@ describe("createQuota", () => {
 		it("resumes a request rejected as rate-limited unless a recovery is given", async () => {
 
 			const request = vi.fn<() => Promise<string>>()
-				.mockRejectedValueOnce(new Limited(0))
+				.mockRejectedValueOnce(new QuotaError(0))
 				.mockResolvedValueOnce("value");
 
 			expect(await createQuota("model").submit(request)).toBe("value");
@@ -94,7 +102,7 @@ describe("createQuota", () => {
 		it("resumes a request rejected as rate-limited after the delay it states", async () => {
 
 			const request = vi.fn<() => Promise<string>>()
-				.mockRejectedValueOnce(new Limited(100))
+				.mockRejectedValueOnce(new QuotaError(100))
 				.mockResolvedValueOnce("value");
 
 			const start = Date.now();

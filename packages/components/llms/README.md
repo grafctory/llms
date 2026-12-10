@@ -9,8 +9,9 @@
 
 AI tasks and shared services for [@grafctory/llms].
 
-Provides the building blocks AI jobs share with the model connectors serving them, from embedding vectors that work
-with any model provider to the labels that trace each model request to the source of its cost.
+Provides the building blocks AI jobs share with the model connectors serving them. Embedding vectors work alike with
+any model provider. Output budgets bound what each model call may spend. Labels trace the cost of each call to the job
+behind it. A dedicated error tells a job why an answer came back incomplete, whichever provider served it.
 
 Jobs using them are set up and run under the [@grafctory/gear] job executor. This package contributes building blocks
 for those jobs, and leaves running them to the executor rather than providing an execution runtime of its own.
@@ -36,17 +37,14 @@ npm install @grafctory/llms  # this package
 
 # Usage
 
-| Module                             | Description            |
-|------------------------------------|------------------------|
-| [@grafctory/llms/vectors][vectors] | Embedding vectors      |
-| [@grafctory/llms/labels][labels]   | Model cost attribution |
-| [@grafctory/llms/budgets][budgets] | Output budgets         |
+| Module                             | Description       |
+|------------------------------------|-------------------|
+| [@grafctory/llms/vectors][vectors] | Embedding vectors |
+| [@grafctory/llms/usage][usage]     | Model usage       |
 
 [vectors]: https://grafctory.github.io/llms/modules/_grafctory_llms.vectors.html
 
-[labels]: https://grafctory.github.io/llms/modules/_grafctory_llms.labels.html
-
-[budgets]: https://grafctory.github.io/llms/modules/_grafctory_llms.budgets.html
+[usage]: https://grafctory.github.io/llms/modules/_grafctory_llms.usage.html
 
 # Support
 

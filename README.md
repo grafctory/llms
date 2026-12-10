@@ -71,7 +71,7 @@ reaches to the same guarantees, whichever provider serves them and whichever SDK
 - **Partial streams**: a stream the caller drops before it ends is logged with the usage it carried up to that point
 - **Labels**: client and request labels are merged, then attached where the provider accepts them, within its limits
 - **Function calling**: an SDK tool loop running out of turns with calls still pending fails rather than stopping
-- **Complete results**: the `text` and `json` extractors fail on output the model withheld, refused or cut short
+- **Complete results**: the `text` and `json` extractors fail on output withheld, refused or cut short, stating why
 
 Spend bounds are the one guarantee that changes what the vendor client accepts. A request stating its bounds still
 behaves exactly as on the vendor client. A request leaving them unstated fails before it costs anything. A request

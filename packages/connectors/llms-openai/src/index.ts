@@ -52,10 +52,10 @@ import {
 	type Value
 } from "@grafctory/core";
 import { TooManyRequests } from "@grafctory/http";
-import { createQuota, Limited } from "@grafctory/llms-kit/quotas";
+import { createQuota, QuotaError } from "@grafctory/llms-kit/quotas";
 import { charged, type Settlement, track } from "@grafctory/llms-kit/tracking";
 import { charge, stated } from "@grafctory/llms-kit/usage";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import { CompletionError, type Labels, type Usage } from "@grafctory/llms/usage";
 import type { Vector } from "@grafctory/llms/vectors";
 import { report } from "@grafctory/tape";
 import { type ClientOptions, OpenAI } from "openai";
@@ -63,6 +63,7 @@ import type { RunnerOptions } from "openai/lib/AbstractChatCompletionRunner";
 
 export * from "openai";
 export { default } from "openai";
+export { CompletionError } from "@grafctory/llms/usage";
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -362,7 +363,7 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
 
 			const delay = await limited(response);
 
-			return delay === undefined ? response : error(new Limited(delay));
+			return delay === undefined ? response : error(new QuotaError(delay));
 
 		});
 
@@ -619,15 +620,16 @@ export function createOpenAI({ labels = {}, ...options }: ClientOptions & {
  * Extracts the output text of a chat completion.
  *
  * Text the model stopped before finishing is never returned as complete. A completion cut short by the output budget
- * (`length`) or withheld by a filter (`content_filter`) is rejected with an error naming that finish reason. A refusal
- * is rejected with an error quoting it. Neither error can be mistaken for one reporting a malformed payload.
+ * (`length`) or withheld by a filter (`content_filter`) is rejected with a {@link CompletionError} of kind `budget` or
+ * `filter` respectively. A refusal is rejected with an error quoting it. Neither rejection can be mistaken for the
+ * error reporting a malformed payload, so a caller can respond to each cause on its own.
  *
  * @param completion The completion of a `chat.completions.create` request
  *
  * @returns The trimmed output text of the first choice of `completion`
  *
- * @throws {@link !Error Error} If the model refused `completion` or stopped it before finishing, or if `completion` has
- * no choice or carries no output text, such as a finished reply made of tool calls alone
+ * @throws {@link CompletionError} If the model stopped `completion` before finishing
+ * @throws {@link !Error Error} If the model refused `completion`, or if `completion` has no choice or no output text
  */
 export function text(completion: OpenAI.ChatCompletion): string {
 
@@ -639,7 +641,7 @@ export function text(completion: OpenAI.ChatCompletion): string {
 
 	} else if ( finish_reason === "length" || finish_reason === "content_filter" ) {
 
-		throw new Error(`interrupted generation with finish reason <${finish_reason}>`);
+		throw new CompletionError(finish_reason === "length" ? "budget" : "filter", finish_reason);
 
 	} else if ( !content ) {
 
@@ -669,8 +671,9 @@ export function text(completion: OpenAI.ChatCompletion): string {
  *
  * @returns The JSON payload parsed from the output text of `completion`
  *
- * @throws {@link !Error Error} If the model refused or stopped `completion` before finishing, with the error of
- * {@link text} naming the cause, if `completion` has no output text, or if its finished text is not well-formed JSON
+ * @throws {@link CompletionError} If the model stopped `completion` before finishing, as {@link text} does
+ * @throws {@link !Error Error} If the model refused `completion`, if `completion` has no output text, or if its
+ *         finished text is not well-formed JSON, such as a payload wrapped in prose or in a code fence
  */
 export function json<T extends Value = Value>(completion: OpenAI.ChatCompletion): T {
 

@@ -31,13 +31,9 @@
       "@grafctory/source": "./src/vectors.ts",
       "default": "./dist/vectors.js"
     },
-    "./labels": {
-      "@grafctory/source": "./src/labels.ts",
-      "default": "./dist/labels.js"
-    },
-    "./budgets": {
-      "@grafctory/source": "./src/budgets.ts",
-      "default": "./dist/budgets.js"
+    "./usage": {
+      "@grafctory/source": "./src/usage.ts",
+      "default": "./dist/usage.js"
     }
   },
   "files": [

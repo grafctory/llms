@@ -25,7 +25,7 @@
  */
 
 import { type Optional, safe } from "@grafctory/core";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import type { Labels, Usage } from "@grafctory/llms/usage";
 import { charge } from "./usage.js";
 
 

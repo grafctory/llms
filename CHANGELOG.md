@@ -16,15 +16,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   usage logging ([#13](https://github.com/grafctory/llms/issues/13))
 - `@grafctory/llms-suite`, a conformance suite connector packages run to hold their client to the guarantees shared
   by every connector, without reaching a model ([#13](https://github.com/grafctory/llms/issues/13))
-- `@grafctory/llms/labels`, holding the `Labels` and `Usage` types and the cost attribution log contract
-- `@grafctory/llms/budgets`, sizing the output cap of a model call on the length of its input, between a reserve and
-  a ceiling the task states once ([#14](https://github.com/grafctory/llms/issues/14))
+- `@grafctory/llms/usage` `budget` and `Limits`, sizing the output cap of a model call on the length of its input,
+  between a reserve and a ceiling the task states once ([#14](https://github.com/grafctory/llms/issues/14))
+- `@grafctory/llms/usage` `CompletionError`, re-exported by both connectors, telling a caller why an answer came back
+  incomplete without matching the error message: its `kind` reads `budget`, `filter` or `other` alike for every
+  provider, and its `reason` carries the reason the provider gave ([#28](https://github.com/grafctory/llms/issues/28))
 
 ### Changed
 
 - **Breaking**: `@grafctory/llms/quotas` and `@grafctory/llms/tracking` move to `@grafctory/llms-kit`, and
-  `@grafctory/llms/usage` splits into `@grafctory/llms/labels` and `@grafctory/llms-kit/usage`; connectors import
-  from the new modules
+  usage logging moves from `@grafctory/llms/usage` to `@grafctory/llms-kit/usage`, leaving the `Labels` and `Usage`
+  types and the cost attribution log contract where they were; connectors import from the new modules
 - **Breaking**: `@grafctory/llms-google` moves to `@google/genai` 3.8, re-exporting its surface
   ([#19](https://github.com/grafctory/llms/issues/19)). Requests to the Gemini Developer API default to the `v1` API
   rather than `v1beta`: set `apiVersion: "v1beta"` in the client options, or `GOOGLE_GENAI_API_VERSION=v1beta`, to keep
@@ -56,10 +58,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or throws; no default applies in their place, and Google interactions naming an `agent` are exempt, as the API
   offers no output cap on them
 - `createOpenAI` clients log a streamed response dropped early with the usage it stated so far, as Google ones do
-- The `text` and `json` extractors of both connectors share one error for a reply stopped before finishing,
-  `interrupted generation with finish reason <reason>`, and one for a reply carrying no output text, `missing output
-  text`. They replace `empty generation <reason>` on Google, and `incomplete generation with reason <reason>` and
-  `incomplete generation with no output text` on OpenAI ([#12](https://github.com/grafctory/llms/issues/12))
+- **Breaking**: the `text` and `json` extractors of both connectors reject an incomplete reply with a
+  `CompletionError` reading `incomplete generation of kind <kind> with reason <reason>`, and a reply carrying no output
+  text with an `Error` reading `missing output text`. They replace `empty generation <reason>` on Google, and
+  `incomplete generation with reason <reason>` and `incomplete generation with no output text` on OpenAI
+  ([#12](https://github.com/grafctory/llms/issues/12), [#28](https://github.com/grafctory/llms/issues/28))
 - `createGoogleAI` documents that an interaction naming a Genie model must still state an output cap, though the API
   is not known to enforce it there, and that only the 120 s Genie session limit reliably bounds its spend
   ([#26](https://github.com/grafctory/llms/issues/26))
@@ -76,6 +79,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beyond the limit and ending with function calls unresolved
 - `@grafctory/llms-google` `text` fails on a reply stopped for any finish reason other than `STOP`, such as
   `MAX_TOKENS`, instead of returning its partial text as complete ([#12](https://github.com/grafctory/llms/issues/12))
+- `@grafctory/llms-google` `text` and `json` fail on a response whose prompt was blocked, naming the block reason,
+  rather than on its missing text ([#28](https://github.com/grafctory/llms/issues/28))
 - The `json` extractors of both connectors fail on a reply cut short with an error naming its finish reason, rather
   than one reporting malformed JSON ([#12](https://github.com/grafctory/llms/issues/12))
 - `createOpenAI` hands back a rejection over a spend limit or an exhausted credit balance to the SDK, rather than

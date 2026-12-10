@@ -41,7 +41,7 @@
  */
 
 import type { Lazy } from "@grafctory/core";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import { CompletionError, type Labels, type Usage } from "@grafctory/llms/usage";
 import { configureSync, resetSync, type Sink } from "@grafctory/tape";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
@@ -389,19 +389,27 @@ export function testClient<C, R>(fixture: ClientTestFixture<C, R>): void {
 
 	describe("complete results", () => {
 
-		it("fails text on a response cut short by the output budget, naming its finish reason", async () => {
+		it("fails text on a response cut short by the output budget as incomplete of kind budget", async () => {
 
 			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
 
-			expect(() => fixture.text(response)).toThrow(/^interrupted generation with finish reason <\w+>$/);
+			expect(() => fixture.text(response)).toThrow(expect.objectContaining({
+				constructor: CompletionError,
+				reason: expect.stringMatching(/^\w+$/),
+				kind: "budget"
+			}));
 
 		});
 
-		it("fails json on a response cut short by the output budget as interrupted rather than malformed", async () => {
+		it("fails json on a response cut short by the output budget as incomplete rather than malformed", async () => {
 
 			const response = await fixture.generate(fixture.client({ fetch: transport(() => fixture.truncated()) }));
 
-			expect(() => fixture.json(response)).toThrow(/^interrupted generation with finish reason <\w+>$/);
+			expect(() => fixture.json(response)).toThrow(expect.objectContaining({
+				constructor: CompletionError,
+				reason: expect.stringMatching(/^\w+$/),
+				kind: "budget"
+			}));
 
 		});
 

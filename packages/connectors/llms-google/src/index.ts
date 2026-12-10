@@ -36,6 +36,7 @@
  */
 
 import {
+	BlockedReason,
 	type EmbedContentResponse,
 	FinishReason,
 	type GenerateContentParameters,
@@ -58,15 +59,16 @@ import {
 	type Value
 } from "@grafctory/core";
 import { TooManyRequests } from "@grafctory/http";
-import { createQuota, Limited } from "@grafctory/llms-kit/quotas";
+import { createQuota, QuotaError } from "@grafctory/llms-kit/quotas";
 import { charged, type Settlement, track } from "@grafctory/llms-kit/tracking";
 import { charge, stated } from "@grafctory/llms-kit/usage";
-import type { Labels, Usage } from "@grafctory/llms/labels";
+import { CompletionError, type Labels, type Usage } from "@grafctory/llms/usage";
 import type { Vector } from "@grafctory/llms/vectors";
 import { report } from "@grafctory/tape";
 
 
 export * from "@google/genai";
+export { CompletionError } from "@grafctory/llms/usage";
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -118,6 +120,33 @@ const Terminal: ReadonlyMap<string, string> = new Map([
 	["interaction.completed", "completed"],
 	["interaction.cancelled", "cancelled"],
 	["interaction.canceled", "cancelled"]
+]);
+
+/**
+ * The finish reasons of a reply withheld by a content filter.
+ */
+const Filtered: ReadonlySet<string> = new Set([
+	FinishReason.SAFETY,
+	FinishReason.RECITATION,
+	FinishReason.BLOCKLIST,
+	FinishReason.PROHIBITED_CONTENT,
+	FinishReason.SPII,
+	FinishReason.IMAGE_SAFETY,
+	FinishReason.IMAGE_PROHIBITED_CONTENT,
+	FinishReason.IMAGE_RECITATION,
+	FinishReason.MODEL_ARMOR
+]);
+
+/**
+ * The block reasons of a prompt blocked by a content filter.
+ */
+const Blocked: ReadonlySet<string> = new Set([
+	BlockedReason.SAFETY,
+	BlockedReason.BLOCKLIST,
+	BlockedReason.PROHIBITED_CONTENT,
+	BlockedReason.IMAGE_SAFETY,
+	BlockedReason.MODEL_ARMOR,
+	BlockedReason.JAILBREAK
 ]);
 
 
@@ -461,7 +490,7 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
 
 			const delay = retry(reasons);
 
-			return delay === undefined ? response : error(new Limited(delay));
+			return delay === undefined ? response : error(new QuotaError(delay));
 
 		});
 
@@ -562,26 +591,33 @@ export function createGoogleAI({ labels = {}, ...options }: GoogleGenAIOptions &
  *
  * Thinking parts and function calls are skipped, so only the text generated for the caller is returned. Text the model
  * stopped before finishing is never returned as complete. A response stating any finish reason other than `STOP` is
- * rejected with an error naming that reason, even when it carries some text. The reason sets a reply cut short by the
- * output budget (`MAX_TOKENS`) or withheld by a filter (`SAFETY`, `RECITATION`) apart from a malformed payload. A
- * streamed chunk stating no finish reason yet is accepted, so the chunks of a stream can be read as they arrive.
+ * rejected with a {@link CompletionError}, even when it carries some text. A reply cut short by the output budget
+ * (`MAX_TOKENS`) is of kind `budget`. A reply withheld by a content filter, such as `SAFETY` or `RECITATION`, is of
+ * kind `filter`. A reply stopped for any other reason is of kind `other`. A response whose prompt was blocked is
+ * rejected the same way, with the block reason as its reason. A streamed chunk stating no finish reason yet is
+ * accepted, so a caller can read the chunks of a stream as they arrive, without waiting for the stream to end.
  *
  * @param response The response of a `generateContent` request, or a chunk of a `generateContentStream` one
  *
  * @returns The trimmed output text of `response`, joining the text of multiple parts with blank lines
  *
- * @throws {@link !Error Error} If the model stopped `response` for any reason other than `STOP`, with an error naming
- * that finish reason, or if `response` carries no output text, such as a finished reply made of function calls alone
+ * @throws {@link CompletionError} If the prompt of `response` was blocked, or if the model stopped `response` early
+ * @throws {@link !Error Error} If `response` carries no output text, as a finished reply made of function calls alone
  */
 export function text(response: GenerateContentResponse): string {
 
+	const blocked = response.promptFeedback?.blockReason;
 	const candidate = response.candidates?.[0];
 	const reason = candidate?.finishReason;
 	const parts = (candidate?.content?.parts ?? []).filter(part => part.text && !part.thought);
 
-	if ( reason !== undefined && reason !== FinishReason.STOP ) {
+	if ( blocked !== undefined ) {
 
-		throw new Error(`interrupted generation with finish reason <${reason}>`);
+		throw new CompletionError(Blocked.has(blocked) ? "filter" : "other", blocked);
+
+	} else if ( reason !== undefined && reason !== FinishReason.STOP ) {
+
+		throw new CompletionError(kind(reason), reason);
 
 	} else if ( parts.length === 0 ) {
 
@@ -607,8 +643,8 @@ export function text(response: GenerateContentResponse): string {
  *
  * @returns The JSON payload parsed from the output text of `response`
  *
- * @throws {@link !Error Error} If the model stopped `response` before finishing it, with the error of {@link text}
- * naming the finish reason, if `response` carries no output text, or if its finished text is not well-formed JSON
+ * @throws {@link CompletionError} If the prompt of `response` was blocked or the model stopped `response` early
+ * @throws {@link !Error Error} If `response` carries no output text, or if its finished text is not well-formed JSON
  */
 export function json<T extends Value = Value>(response: GenerateContentResponse): T {
 
@@ -1186,5 +1222,21 @@ function normalise(labels: Labels): Labels {
 			.slice(0, 63)
 			.replace(/[-_]+$/, "");
 	}
+
+}
+
+/**
+ * Classifies the finish reason of a reply the model stopped before finishing.
+ *
+ * @param reason A finish reason other than `STOP`
+ *
+ * @returns `budget` for a reply cut short by the output budget, `filter` for one withheld by a content filter, or
+ *          `other` for any other reason, including reasons added by a later API release
+ */
+function kind(reason: string): CompletionError["kind"] {
+
+	return reason === FinishReason.MAX_TOKENS ? "budget"
+		: Filtered.has(reason) ? "filter"
+			: "other";
 
 }
