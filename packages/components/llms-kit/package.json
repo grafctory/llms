@@ -1,6 +1,6 @@
 {
   "name": "@grafctory/llms-kit",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Shared support for @grafctory/llms model connectors.",
   "keywords": [
     "typescript",
@@ -55,7 +55,7 @@
   },
   "dependencies": {
     "@grafctory/core": "^0.15.0",
-    "@grafctory/llms": "^0.10.0",
+    "@grafctory/llms": "^0.11.0",
     "@grafctory/tape": "^0.14.0"
   },
   "devDependencies": {
