@@ -8,16 +8,41 @@
   "readme": "README.md",
   "hostedBaseUrl": "https://grafctory.github.io/llms/",
   "useFirstParagraphOfCommentAsSummary": true,
-  "favicon": "https://www.metreeca.com/200.svg",
-  "sourceLinkExternal": true,
-  "markdownLinkExternal": true,
+  "highlightLanguages": [
+    "shell",
+    "typescript"
+  ],
   "externalSymbolLinkMappings": {
     "global": {
       "Error": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error",
       "RangeError": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RangeError",
       "TypeError": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/TypeError"
+    },
+    "typescript": {
+      "AsyncGenerator": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/AsyncGenerator",
+      "Error": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error",
+      "fetch": "https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch",
+      "Promise": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+      "Response": "https://developer.mozilla.org/en-US/docs/Web/API/Response"
+    },
+    "@google/genai": {
+      "*": "https://googleapis.github.io/js-genai/",
+      "GoogleGenAI": "https://googleapis.github.io/js-genai/release_docs/classes/client.GoogleGenAI.html"
+    },
+    "@grafctory/core": {
+      "Lazy": "https://grafctory.github.io/core/types/index.Lazy.html",
+      "Optional": "https://grafctory.github.io/core/types/index.Optional.html",
+      "Some": "https://grafctory.github.io/core/types/arrays.Some.html",
+      "Value": "https://grafctory.github.io/core/types/index.Value.html"
+    },
+    "openai": {
+      "*": "https://github.com/openai/openai-node",
+      "OpenAI": "https://github.com/openai/openai-node"
     }
   },
+  "favicon": "https://www.metreeca.com/200.svg",
+  "sourceLinkExternal": true,
+  "markdownLinkExternal": true,
   "navigationLinks": {
     "GitHub": "https://github.com/grafctory/llms"
   },
@@ -27,10 +52,6 @@
   "headings": {
     "readme": false
   },
-  "highlightLanguages": [
-    "shell",
-    "typescript"
-  ],
   "packageOptions": {
     "tsconfig": "./tsconfig.build.json",
     "includeVersion": true,

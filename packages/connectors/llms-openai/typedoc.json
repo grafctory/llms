@@ -1,7 +1,1 @@
-{
-  "externalSymbolLinkMappings": {
-    "openai": {
-      "OpenAI": "https://github.com/openai/openai-node"
-    }
-  }
-}
+{}

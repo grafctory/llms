@@ -22,9 +22,9 @@
   },
   "devDependencies": {
     "@grafctory/rack": "^0.8.3",
-    "@types/node": "^25.9.3",
-    "typedoc": "^0.28.18",
-    "vitest": "^4.1.12"
+    "@types/node": "^22.20.8",
+    "typedoc": "^0.28.20",
+    "vitest": "^5.1.2"
   },
   "allowScripts": {
     "fsevents@2.3.3": true,

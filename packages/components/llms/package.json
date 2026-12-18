@@ -47,14 +47,14 @@
   "scripts": {
     "clean": "ush rm dist docs node_modules",
     "build": "ush rm dist && tsc -p tsconfig.build.json",
-    "check": "npx vitest --typecheck run"
+    "check": "npx vitest --config ../../../vitest.config.ts --root . --typecheck run"
   },
   "dependencies": {
     "@grafctory/core": "^0.16.0"
   },
   "devDependencies": {
-    "@types/node": "^25.9.3",
+    "@types/node": "^22.20.8",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }

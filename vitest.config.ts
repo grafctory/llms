@@ -17,7 +17,6 @@
 import { symlinks } from "@grafctory/rack/vite";
 import { defineConfig } from "vitest/config";
 
-
 export default defineConfig({
 
 	plugins: [
@@ -31,9 +30,13 @@ export default defineConfig({
 		 */
 		passWithNoTests: true,
 
+		/**
+		 * Type-tests each package against its own compiler options: `npm run check` runs vitest from every workspace
+		 * package in turn, so the path resolves against the package being checked, never against this file.
+		 */
 		typecheck: {
 			include: ["**/src/**/*.test-d.ts"],
-			tsconfig: "packages/components/llms/tsconfig.json"
+			tsconfig: "tsconfig.json"
 		}
 
 	}

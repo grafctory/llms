@@ -5,6 +5,8 @@
   },
   "exclude": [
     "**/*.test.ts",
-    "**/*.test-d.ts"
+    "**/*.test.tsx",
+    "**/*.test-d.ts",
+    "**/*.test-d.tsx"
   ]
 }
