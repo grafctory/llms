@@ -10,6 +10,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased](https://github.com/grafctory/llms/compare/v0.11.0...HEAD)
 
+### Changed
+
+- Every package declares npm 11.5.1 or later in `engines`, next to Node.js 22.22.0, matching the npm release the
+  packages are built and published with
+
 ## [0.11.0](https://github.com/grafctory/llms/compare/v0.10.0...v0.11.0) - 2026-12-17
 
 ### Changed

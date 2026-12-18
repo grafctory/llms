@@ -26,6 +26,9 @@ reimplementing them, and keep the service contracts compatible with the ones `@g
 - [@grafctory/tape](https://github.com/grafctory/tape) - Simplified facade for the LogTape logging framework
 - [@grafctory/gear](https://github.com/grafctory/gear) - Job executor and shared services for data pipelines, which this
   repository builds on
+- [@google/genai](https://googleapis.github.io/js-genai/) - Gemini API client behind `llms-google`
+  ([GitHub](https://github.com/googleapis/js-genai))
+- [openai](https://github.com/openai/openai-node) - OpenAI API client behind `llms-openai`
 
 # NPM Scripts
 
